@@ -15,7 +15,7 @@ interface Props {
 export const FavoriteButton = memo(function FavoriteButton({ item, variant = "icon" }: Props) {
   const on = useIsFavorite(item.contentType, item.id);
   const [failed, setFailed] = useState(false);
-  const label = on ? t("fav.remove") : t("fav.add");
+  const label = on ? t("Remover da Biblioteca") : t("Salvar na Biblioteca");
   const click = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
@@ -28,12 +28,12 @@ export const FavoriteButton = memo(function FavoriteButton({ item, variant = "ic
       className={`fav-btn ${variant} ${on ? "on" : ""} ${failed ? "failed" : ""}`}
       aria-pressed={on}
       aria-label={label}
-      title={failed ? t("fav.failed") : label}
+      title={failed ? t("Não foi possível salvar. Tente de novo.") : label}
       data-testid="favorite"
       onClick={click}
     >
       <span aria-hidden>{on ? "♥" : "♡"}</span>
-      {variant === "pill" && <span>{on ? t("fav.inLibrary") : t("fav.save")}</span>}
+      {variant === "pill" && <span>{on ? t("Na Biblioteca") : t("Salvar")}</span>}
     </button>
   );
 });

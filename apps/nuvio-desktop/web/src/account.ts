@@ -5,8 +5,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api, notifyRemoteChange } from "./api";
 import { listen } from "./tauri";
-import { formatDateTime, t } from "./i18n";
 import type { AccountStatus, AvatarItem } from "./types";
+import { locale, t } from "./i18n";
 
 let status: AccountStatus | null = null;
 let avatars: AvatarItem[] = [];
@@ -56,19 +56,20 @@ export function useAvatars(): AvatarItem[] {
 
 export function syncLabel(s: AccountStatus): { text: string; tone: "ok" | "busy" | "warn" | "off" | "error" } {
   switch (s.state) {
-    case "syncing": return { text: t("sync.syncing"), tone: "busy" };
-    case "pending": return { text: t("sync.pending", { count: s.pending }), tone: "warn" };
-    case "offline": return { text: t("sync.offline"), tone: "off" };
-    case "error": return { text: t("sync.error"), tone: "error" };
-    case "needsReview": return { text: t("sync.needsReview"), tone: "warn" };
-    case "expired": return { text: t("sync.expired"), tone: "error" };
-    case "signedOut": return { text: t("sync.signedOut"), tone: "off" };
-    case "notConfigured": return { text: t("sync.notConfigured"), tone: "off" };
-    default: return { text: t("sync.ok"), tone: "ok" };
+    case "syncing": return { text: t("Sincronizando…"), tone: "busy" };
+    case "pending": return { text: t("{count} alteração(ões) aguardando envio", { count: s.pending }), tone: "warn" };
+    case "offline": return { text: t("Sem conexão — alterações guardadas para enviar depois"), tone: "off" };
+    case "error": return { text: t("Erro de sincronização"), tone: "error" };
+    case "needsReview": return { text: t("Revise a primeira sincronização"), tone: "warn" };
+    case "expired": return { text: t("Sessão expirada"), tone: "error" };
+    case "signedOut": return { text: t("Desconectado"), tone: "off" };
+    case "notConfigured": return { text: t("Conta indisponível nesta versão"), tone: "off" };
+    default: return { text: t("Sincronizado"), tone: "ok" };
   }
 }
 
 export function when(epochMs: number): string {
-  if (!epochMs) return t("common.never");
-  return formatDateTime(new Date(epochMs), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  if (!epochMs) return t("nunca");
+  const d = new Date(epochMs);
+  return d.toLocaleString(locale(), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }

@@ -8,9 +8,55 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { CollectionView, FolderView } from "../types";
 import { useInView } from "./useInView";
-import { inlineSign, t } from "../i18n";
+import { t } from "../i18n";
 
 const VIDEO = /\.(mp4|webm|m4v|mov)(\?|#|$)/i;
+
+// Animated covers are often big (GIFs of 3-6 MB): fetched only on hover, a short hover ended before
+// the file arrived and the cover never moved. So when a collection row comes near the screen, its
+// animated covers are downloaded quietly in the background, two at a time, in the row's order (the
+// one under the pointer jumps the queue); the hover then plays at once from the browser's cache.
+const PRELOAD_AT_ONCE = 2;
+const preloaded = new Set<string>();
+const queue: string[] = [];
+let running = 0;
+function pump() {
+  while (running < PRELOAD_AT_ONCE && queue.length) {
+    const url = queue.shift()!;
+    running += 1;
+    const image = new Image();
+    image.decoding = "async";
+    image.setAttribute("fetchpriority", "low");
+    const done = () => {
+      image.onload = image.onerror = null;
+      running -= 1;
+      pump();
+    };
+    image.onload = done;
+    image.onerror = done;
+    image.src = url;
+  }
+}
+function preloadCovers(urls: string[], first = false) {
+  for (const url of urls) {
+    if (preloaded.has(url)) {
+      if (first) {
+        const at = queue.indexOf(url);
+        if (at > 0) queue.unshift(...queue.splice(at, 1));
+      }
+      continue;
+    }
+    preloaded.add(url);
+    if (first) queue.unshift(url);
+    else queue.push(url);
+  }
+  pump();
+}
+/** The animated file of a folder, when it has one (not a video, not the still cover itself). */
+const animatedOf = (folder: FolderView) => {
+  const animated = folder.image ?? null;
+  return animated && animated !== folder.stillImage && !VIDEO.test(animated) ? animated : null;
+};
 
 /** First frame of an image, cropped like `object-fit: cover` at the card's real pixels. */
 function FrozenImage({ src, hidden, onFail }: { src: string; hidden: boolean; onFail(): void }) {
@@ -100,7 +146,11 @@ const FolderCard = memo(function FolderCard({ folder, onOpen }: { folder: Folder
       <button
         className={`card folder-card ${folder.shape}`}
         onClick={open}
-        onPointerEnter={() => setActive(true)}
+        onPointerEnter={() => {
+          const animated = animatedOf(folder);
+          if (animated) preloadCovers([animated], true);
+          setActive(true);
+        }}
         onPointerLeave={() => setActive(false)}
         onFocus={(e) => e.currentTarget.matches(":focus-visible") && setActive(true)}
         onBlur={() => setActive(false)}
@@ -124,14 +174,18 @@ interface Props {
 
 export function CollectionRow({ title, collection, onOpenFolder }: Props) {
   const track = useRef<HTMLDivElement>(null);
-  const scrollBy = (dir: number) => track.current?.scrollBy({ left: dir * inlineSign() * track.current.clientWidth * 0.85, behavior: "smooth" });
+  const [sectionRef, near] = useInView<HTMLElement>("600px");
+  useEffect(() => {
+    if (near) preloadCovers(collection.folders.map(animatedOf).filter((u): u is string => !!u));
+  }, [near, collection]);
+  const scrollBy = (dir: number) => track.current?.scrollBy({ left: dir * track.current.clientWidth * 0.85, behavior: "smooth" });
   return (
-    <section className="row-section collection-row" data-collection={collection.id}>
+    <section className="row-section collection-row" data-collection={collection.id} ref={sectionRef}>
       <header className="row-header">
         <h2>{title}</h2>
         <span className="spacer" />
-        <button className="icon-btn" aria-label={t("common.previous")} onClick={() => scrollBy(-1)}>‹</button>
-        <button className="icon-btn" aria-label={t("common.next")} onClick={() => scrollBy(1)}>›</button>
+        <button className="icon-btn" aria-label={t("Anterior")} onClick={() => scrollBy(-1)}>‹</button>
+        <button className="icon-btn" aria-label={t("Próximo")} onClick={() => scrollBy(1)}>›</button>
       </header>
       <div className="row-track" ref={track}>
         {collection.folders.map((folder) => (

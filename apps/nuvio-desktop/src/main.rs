@@ -11,16 +11,26 @@
 
 mod account;
 mod api;
+mod audio_sync;
 mod bench;
 mod capture;
 mod manage;
 mod p2p;
 mod pip;
 mod selftest;
+mod sources;
+mod speech;
 mod services;
+mod debrid;
+mod downloads;
 mod streams;
 mod watching;
 mod trailer;
+mod tmdb;
+mod discord;
+mod playlists;
+mod simkl;
+mod mdblist;
 mod updater;
 mod uitest;
 
@@ -71,6 +81,13 @@ pub struct AppState {
     pub subtitle_choice: Mutex<Option<watching::Choice>>,
     /// Episode lists behind "next episode" in Continue watching.
     pub next_up: services::next_up::Lists,
+    pub torbox: nuvio_core::torbox::Torbox,
+    /// Real-Debrid, AllDebrid, Premiumize and Debrid-Link (`debrid.rs`).
+    pub debrid_client: nuvio_core::debrid::Debrid,
+    pub debrid: debrid::Debrid,
+    pub downloads: downloads::Downloads,
+    /// Content warnings already asked (`services::parental`).
+    pub parental: services::parental::Guides,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,36 +229,84 @@ fn stream_play(
     progress: Option<nuvio_store::library::PlaybackItem>,
     previous_finished: Option<bool>,
 ) -> Result<PlayerInfo, String> {
-    let stream = state.streams.get(&key).ok_or("unknown stream (search again)")?;
-    let torrent = match streams::kind_of(&stream) {
-        streams::StreamKind::Direct => false,
+    let mut stream = state.streams.get(&key).ok_or("unknown stream (search again)")?;
+    // Prepared by `torbox_prepare`: the HTTP link of the cached file at TorBox.
+    let torbox = state.debrid.link(&key);
+    let torrent = match (streams::kind_of(&stream), &torbox) {
+        (_, Some(_)) => false,
+        (streams::StreamKind::Direct, None) => false,
         // Prepared by `torrent_prepare`: the engine's local HTTP route of the selected file.
-        streams::StreamKind::Torrent => true,
-        other => return Err(format!("stream type {other:?} is not playable in this stage")),
+        (streams::StreamKind::Torrent, None) => true,
+        (streams::StreamKind::Debrid, None) => return Err("Configure o TorBox em Configurações → TorBox para abrir esta fonte.".into()),
+        (other, None) => return Err(format!("stream type {other:?} is not playable in this stage")),
     };
-    let url = if torrent {
-        p2p::prepared_url(&state, &key)?
-    } else {
-        stream.playable_direct_url().ok_or("stream has no playable URL")?.to_string()
+    let url = match &torbox {
+        Some(link) => {
+            stream.behavior_hints.filename = link.filename.clone().or(stream.behavior_hints.filename);
+            link.url.clone()
+        }
+        None if torrent => p2p::prepared_url(&state, &key)?,
+        None => stream.playable_direct_url().ok_or("stream has no playable URL")?.to_string(),
     };
+    let headers = if torbox.is_some() || torrent { Vec::new() } else { stream.playback_request_headers() };
+    play_url(&app, &state, url, headers, &stream, torrent, start_seconds, progress, previous_finished)
+}
+
+/// Plays a finished download (its position is saved like the episode's).
+#[tauri::command]
+fn download_play(app: AppHandle, state: tauri::State<'_, AppState>, id: String, start_seconds: Option<f64>) -> Result<PlayerInfo, String> {
+    state.ensure_unlocked()?;
+    let (path, progress) = downloads::playable(&state, &id)?;
+    let mut stream = nuvio_core::stream::StreamItem { addon_name: "Download".into(), ..Default::default() };
+    stream.behavior_hints.filename = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    play_url(&app, &state, path.display().to_string(), Vec::new(), &stream, false, start_seconds, progress, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn play_url(
+    app: &AppHandle,
+    state: &AppState,
+    url: String,
+    headers: Vec<(String, String)>,
+    stream: &nuvio_core::stream::StreamItem,
+    torrent: bool,
+    start_seconds: Option<f64>,
+    progress: Option<nuvio_store::library::PlaybackItem>,
+    previous_finished: Option<bool>,
+) -> Result<PlayerInfo, String> {
 
     // The active profile's player settings (Settings → Reprodução / Áudio / Legendas).
     let profile = state.active_profile();
     let settings = state.app_store.profile_settings(profile).map(|s| s.player).unwrap_or_default();
     // Only movies and episodes (they carry `progress`) get the picture improvements.
-    *state.video.lock().expect("video lock") = match progress {
+    let mut video = match progress {
         Some(_) => services::playback::video_config(&settings),
         None => services::playback::video_config_unenhanced(&settings),
     };
-    let headers = if torrent { Vec::new() } else { stream.playback_request_headers() };
+    // Settings → Áudio and → Buffer e cache.
+    let extras = state.app_store.profile_settings(profile).map(|s| s.playback).unwrap_or_default();
+    video.cache_mb = Some(extras.cache_mb as u32);
+    video.back_cache_mb = Some(extras.back_cache_mb as u32);
+    video.cache_dir = extras.disk_cache.then(|| state.app_store.dir().join("player-cache")).and_then(|dir| {
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir.display().to_string())
+    });
+    video.audio_gain_db = extras.audio_gain_db as f64;
+    video.downmix = extras.downmix;
+    *state.video.lock().expect("video lock") = video;
     if previous_finished == Some(true) {
         state.progress.mark_finished();
     }
     let source_url = url.clone();
-    let info = state.open(&app, url, headers, start_seconds.unwrap_or(0.0))?;
+    let source_headers = headers.clone();
+    let info = state.open(app, url, headers, start_seconds.unwrap_or(0.0))?;
+    // "Reutilizar último link": the link of this movie/episode (never a local P2P address).
+    if let (Some(item), false) = (&progress, torrent) {
+        sources::remember(state, item, &source_url, &source_headers, stream);
+    }
     let parent_id = progress.as_ref().map(|item| item.parent_meta_id.clone());
     if let Some(item) = &progress {
-        let playing = watching::Playing::new(info.session, item, &stream, &source_url);
+        let playing = watching::Playing::new(info.session, item, stream, &source_url, &source_headers);
         *state.playing.lock().expect("playing lock") = Some(Arc::new(playing));
     }
     if torrent {
@@ -464,6 +529,11 @@ fn main() {
                 playing: Mutex::new(None),
                 subtitle_choice: Mutex::new(None),
                 next_up: Default::default(),
+                torbox: nuvio_core::torbox::Torbox::new().expect("HTTP client"),
+                debrid_client: nuvio_core::debrid::Debrid::new().expect("HTTP client"),
+                debrid: Default::default(),
+                downloads: Default::default(),
+                parental: Default::default(),
             }
         })
         // Official Tauri 2 updater: public key from tauri.conf.json, endpoint set per build.
@@ -472,11 +542,40 @@ fn main() {
             player_open,
             streams_search,
             stream_play,
+            sources::last_link_play,
+            watching::player_subtitle_autosync,
+            watching::player_subtitle_sync_audio,
+            watching::player_subtitle_sync_cancel,
+            watching::speech_model_state,
+            watching::speech_model_download,
+            watching::speech_model_remove,
+            api::parental_guide,
+            sources::last_link_has,
+            sources::stream_play_youtube,
+            sources::stream_open_external,
             player_command,
             player_video_rect,
             player_snapshot,
             player_close,
             player_video_config,
+            debrid::torbox_status,
+            debrid::torbox_save_key,
+            debrid::torbox_remove_key,
+            debrid::torbox_check,
+            debrid::torbox_prepare,
+            debrid::debrid_status,
+            debrid::debrid_save_key,
+            debrid::debrid_remove_key,
+            debrid::debrid_set_preferred,
+            downloads::download_start,
+            downloads::downloads_list,
+            downloads::download_pause,
+            downloads::download_resume,
+            downloads::download_remove,
+            downloads::download_show,
+            downloads::downloads_folder,
+            downloads::downloads_choose_folder,
+            download_play,
             account::app_ready,
             account::welcome_needed,
             account::welcome_done,
@@ -500,7 +599,43 @@ fn main() {
             api::catalog_page,
             api::search_all,
             api::search_stream,
+            api::search_addons,
+            api::search_addon_set,
+            api::discover_catalogs,
             api::meta_details,
+            tmdb::meta_enrich,
+            tmdb::ui_language_set,
+            tmdb::tmdb_status,
+            tmdb::tmdb_save_key,
+            tmdb::tmdb_remove_key,
+            tmdb::tmdb_entity,
+            tmdb::tmdb_entity_titles,
+            playlists::m3u_list,
+            api::plugins_list,
+            api::plugins_add,
+            api::plugins_refresh,
+            api::plugins_set_enabled,
+            api::plugins_set_scraper_enabled,
+            api::plugins_remove,
+            api::livetv_matches,
+            api::livetv_logo,
+            api::livetv_match_channels,
+            playlists::m3u_add,
+            playlists::m3u_remove,
+            discord::discord_enabled,
+            discord::discord_set_enabled,
+            discord::discord_presence,
+            simkl::simkl_status,
+            simkl::simkl_device_start,
+            simkl::simkl_device_poll,
+            simkl::simkl_device_cancel,
+            simkl::simkl_disconnect,
+            simkl::simkl_import,
+            mdblist::mdblist_status,
+            mdblist::mdblist_save_key,
+            mdblist::mdblist_remove_key,
+            mdblist::mdblist_open_key_page,
+            mdblist::mdblist_ratings,
             api::livetv_channels,
             api::livetv_favorites,
             api::livetv_toggle_favorite,
@@ -518,6 +653,9 @@ fn main() {
             api::library_history,
             api::library_remove_history,
             api::library_title_progress,
+            api::library_set_watched,
+            api::collections_edit,
+            api::collections_save,
             manage::addons_list,
             manage::addon_preview,
             manage::addon_install,
@@ -541,6 +679,7 @@ fn main() {
             account::profile_pin_set,
             account::profile_pin_clear,
             trailer::trailer_play,
+            trailer::trailer_play_localized,
             updater::update_status,
             updater::update_check,
             updater::update_install,
@@ -562,6 +701,36 @@ fn main() {
             uitest::uitest_break_display_sync
         ])
         .setup(move |app| {
+            // First of all (before the interface can ask for the addons): addons started from their disk copy are re-checked in the background; when one
+            // changed, the screens that use the addons reload (same event as a sync).
+            {
+                let handle = app.handle().clone();
+                services::addons::set_refresher(Box::new(move |urls| {
+                    let handle = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = handle.state::<AppState>();
+                        state
+                            .addons
+                            .refresh_from_network(urls, || {
+                                // Addons arriving close together reload the screens once.
+                                static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                if PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                    return;
+                                }
+                                let handle = handle.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                                    PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    let profile = handle.state::<AppState>().active_profile();
+                                    // A soft refresh: Home adds what arrived without starting over
+                                    // (no scroll jump); other screens read the new list when opened.
+                                    let _ = handle.emit("sync-applied", account::SyncApplied { profile, changed: vec!["addons-late".into()] });
+                                });
+                            })
+                            .await;
+                    });
+                }));
+            }
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("موج")
                 .inner_size(1280.0, 760.0)
@@ -592,8 +761,11 @@ fn main() {
                 // Every saved position goes to the account, like the original.
                 signals.progress.notify_one();
             });
+            app.state::<AppState>().progress.set_scrobbler(simkl::scrobbler(app.handle().clone()));
+            discord::start(&app.state::<AppState>());
             if selftest.is_none() && uitest::requested().is_none() {
                 account::start_loop(app.handle().clone());
+                simkl::import_on_start(app.handle());
             }
             let hwnd = window.hwnd()?.0 as isize;
             *app.state::<AppState>().hwnd.lock().expect("hwnd lock") = hwnd;

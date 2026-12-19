@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import type { ProfileInfo } from "../types";
 import { t } from "../i18n";
-import { backendText } from "../i18n/backend";
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "back"];
 
@@ -33,7 +32,7 @@ export function PinPad({ profile, onUnlocked }: { profile: ProfileInfo; onUnlock
       try {
         const result = await api.profileUnlock(profile.index, next);
         if (result.unlocked) return done.current();
-        setError(result.message ? backendText(result.message) : t("be.pinWrong"));
+        setError(result.message ?? t("PIN incorreto"));
       } catch (e) {
         setError(errorText(e));
       } finally {
@@ -61,16 +60,16 @@ export function PinPad({ profile, onUnlocked }: { profile: ProfileInfo; onUnlock
 
   return (
     <div className="pin-pad" data-testid="pin-pad">
-      <div className="pin-dots" dir="ltr" role="status" aria-label={t("pin.digits", { count: pin.length })} data-filled={pin.length}>
+      <div className="pin-dots" role="status" aria-label={t("{count} de 4 dígitos", { count: pin.length })} data-filled={pin.length}>
         {[0, 1, 2, 3].map((i) => <span key={i} className={`pin-dot ${i < pin.length ? "filled" : ""} ${error ? "error" : ""}`} />)}
       </div>
       <div className="pin-message" aria-live="polite">
-        {error ? <span className="pin-error" role="alert">{error}</span> : busy ? t("pin.checking") : ""}
+        {error ? <span className="pin-error" role="alert">{error}</span> : busy ? t("Verificando…") : ""}
       </div>
-      <div className="pin-keys" dir="ltr">
+      <div className="pin-keys">
         {KEYS.map((key, i) =>
           key ? (
-            <button key={key} className="pin-key" data-pin-key={key} aria-label={key === "back" ? t("pin.erase") : key} onClick={() => void press(key)}>
+            <button key={key} className="pin-key" data-pin-key={key} aria-label={key === "back" ? "Apagar" : key} onClick={() => void press(key)}>
               {key === "back" ? "⌫" : key}
             </button>
           ) : (

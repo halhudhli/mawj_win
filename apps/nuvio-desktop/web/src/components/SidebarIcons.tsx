@@ -30,6 +30,13 @@ export const SearchLine = () => (
   </Svg>
 );
 
+export const DiscoverLine = () => (
+  <Svg>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="m15.5 8.5-2 5-5 2 2-5z" />
+  </Svg>
+);
+
 export const LibraryLine = () => (
   <Svg>
     <rect x="3.5" y="3.5" width="12" height="12" rx="2" />
@@ -102,6 +109,39 @@ export const UpdatesLine = () => (
     <path d="M4.5 3.5V8H9" />
     <path d="M4.5 13A7.5 7.5 0 0 0 18 17.4l1.5-1.4" />
     <path d="M19.5 20.5V16H15" />
+  </Svg>
+);
+
+export const TorboxLine = () => (
+  <Svg>
+    <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" />
+    <path d="M4 7.5l8 4.5 8-4.5M12 12v9" />
+  </Svg>
+);
+
+export const DownloadsLine = () => (
+  <Svg>
+    <path d="M12 4v11" />
+    <path d="M7.5 10.5L12 15l4.5-4.5" />
+    <path d="M5 19.5h14" />
+  </Svg>
+);
+
+/** Settings → Aparência: a screen layout (banner and cards). */
+export const AppearanceLine = () => (
+  <Svg>
+    <rect x="3.5" y="4" width="17" height="16" rx="2.5" />
+    <path d="M3.5 9.5h17" />
+    <rect x="6.5" y="12.5" width="4" height="4.5" rx="1" />
+    <rect x="13.5" y="12.5" width="4" height="4.5" rx="1" />
+  </Svg>
+);
+
+/** Settings → Integrações: two linked rings. */
+export const LinkLine = () => (
+  <Svg>
+    <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1" />
+    <path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />
   </Svg>
 );
 

@@ -1,4 +1,4 @@
-// A collection folder (`FolderDetailScreen`): its catalogs as tabs over a grid ("Todos" merges
+// A collection folder (`FolderDetailScreen`): its catalogs as tabs over a grid (t("Todos") merges
 // them, one item of each in turn, as `rebuildAllTab`), or as rows when the collection is set to
 // rows. Pages load as the end of the grid comes near. Opening a title keeps this screen and its
 // loaded pages for the way back.
@@ -9,8 +9,7 @@ import { CatalogRow } from "../components/CatalogRow";
 import { PosterCard } from "../components/PosterCard";
 import { useWhenVisible } from "../components/useInView";
 import type { CollectionView, FolderSource, FolderView, MetaPreview } from "../types";
-import { t } from "../i18n";
-import { rowTitle } from "../i18n/backend";
+import { localizeCatalogTitle, t } from "../i18n";
 
 interface Props {
   collection: CollectionView;
@@ -105,6 +104,11 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
   const loading = shown.some((s) => s.loading || !s.started);
   const errors = shown.filter((s) => s.error).map((s) => s.error);
   const sentinel = useWhenVisible<HTMLDivElement>(loadMore, [items.length, tab, loading], "600px");
+  // The tabs are one line: dragged sideways; the chosen one is brought into view.
+  const tabsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    tabsRef.current?.querySelector<HTMLElement>(".chip.active")?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [tab]);
 
   const backdrop = folder.backdrop ?? collection.backdrop;
 
@@ -112,7 +116,7 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
     <div className="folder-screen">
       <header className={`folder-head ${backdrop ? "with-backdrop" : ""}`} style={backdrop ? { backgroundImage: `url("${backdrop}")` } : undefined}>
         <div className="folder-head-shade">
-          <button className="back" onClick={onBack} aria-label={t("common.back")}><span className="flip-rtl">←</span></button>
+          <button className="back" onClick={onBack} aria-label={t("Voltar")}>←</button>
           <div className="folder-head-title">
             {folder.logo ? <img className="folder-logo" src={folder.logo} alt={folder.title} /> : <h1>{folder.title}</h1>}
             <span className="muted">{collection.title}</span>
@@ -123,8 +127,8 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
       {sources.length === 0 ? (
         <div className="screen-message">
           {folder.skippedSources > 0
-            ? t("folder.skippedAll")
-            : t("folder.empty")}
+            ? t("Os catálogos desta pasta vêm do TMDB (precisa da chave em Configurações → Integrações → TMDB), do Trakt ou de addons que não estão instalados neste perfil.")
+            : t("Esta pasta não tem catálogos.")}
         </div>
       ) : rowsMode ? (
         <div className="folder-rows">
@@ -140,13 +144,13 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
       ) : (
         <>
           {(showAll || sources.length > 1) && (
-            <nav className="folder-tabs" aria-label={t("folder.tabs")}>
+            <nav className="folder-tabs" ref={tabsRef} aria-label={t("Catálogos da pasta")}>
               {showAll && (
-                <button className={`chip ${tab === ALL ? "active" : ""}`} onClick={() => setTab(ALL)}>{t("common.all")}</button>
+                <button className={`chip ${tab === ALL ? "active" : ""}`} onClick={() => setTab(ALL)}>{t("Todos")}</button>
               )}
               {sources.map((s) => (
                 <button key={sourceId(s)} className={`chip ${tab === sourceId(s) ? "active" : ""}`} onClick={() => setTab(sourceId(s))} title={s.addonName}>
-                  {rowTitle(s.label)}
+                  {localizeCatalogTitle(s.label)}
                 </button>
               ))}
             </nav>
@@ -157,7 +161,7 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
           </div>
           {!loading && items.length === 0 && (
             <div className="screen-message">
-              {errors.length ? t("row.loadFailed", { error: errors[0] }) : t("folder.noTitles")}
+              {errors.length ? t("Não foi possível carregar este catálogo ({error}).", { error: errors[0] ?? "" }) : t("Nenhum título neste catálogo.")}
             </div>
           )}
           <div ref={sentinel} className="grid-sentinel" />
@@ -165,7 +169,7 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
       )}
       {folder.skippedSources > 0 && sources.length > 0 && (
         <p className="muted small folder-note">
-          {t("folder.skippedSome", { count: folder.skippedSources })}
+          {folder.skippedSources} {t("catálogo(s) desta pasta vêm do TMDB, do Trakt ou de addons não instalados e não aparecem aqui.")}
         </p>
       )}
     </div>

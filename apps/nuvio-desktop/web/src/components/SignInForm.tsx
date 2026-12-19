@@ -4,11 +4,10 @@ import { useState } from "react";
 import { api, errorText } from "../api";
 import { set as setAccount } from "../account";
 import { t } from "../i18n";
-import { backendText } from "../i18n/backend";
 
 interface Props {
   onSignedIn(): void;
-  /** Offers "Criar conta". */
+  /** Offers t("Criar conta"). */
   signUp?: boolean;
 }
 
@@ -50,21 +49,21 @@ export function SignInForm({ onSignedIn, signUp = false }: Props) {
   return (
     <form className="account-form gate-form" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <label className="field">
-        <span>{t("acc.email")}</span>
-        <input type="text" dir="ltr" inputMode="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} data-testid="gate-email" />
+        <span>{t("E-mail")}</span>
+        <input type="text" inputMode="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} data-testid="gate-email" />
       </label>
       <label className="field">
-        <span>{creating ? t("acc.passwordMin") : t("acc.password")}</span>
+        <span>{creating ? t("Senha (mínimo de 6 caracteres)") : t("Senha")}</span>
         <input type="password" autoComplete={creating ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} data-testid="gate-password" />
       </label>
       {error && <div className="row-error" role="alert">{error}</div>}
-      {notice && <div className="banner" role="status">{backendText(notice)}</div>}
+      {notice && <div className="banner" role="status">{notice}</div>}
       <button className="primary" type="submit" disabled={busy || !email.trim() || !password || tooShort} data-testid="gate-sign-in">
-        {busy ? t("acc.wait") : creating ? t("acc.create") : t("acc.signIn")}
+        {busy ? t("Aguarde…") : creating ? t("Criar conta") : t("Entrar")}
       </button>
       {signUp && (
         <button className="gate-link" type="button" disabled={busy} onClick={() => { setCreating((v) => !v); setError(null); }}>
-          {creating ? t("acc.haveAccount") : t("acc.noAccount")}
+          {creating ? t("Já tenho conta: entrar") : t("Não tenho conta: criar")}
         </button>
       )}
     </form>

@@ -55,6 +55,14 @@ pub struct VideoConfig {
     pub motion: Motion,
     pub enhancement: Enhancement,
     pub picture: Picture,
+    /// Settings → Buffer e cache: demuxer cache ahead / behind (MiB, `None` = the defaults) and
+    /// a folder for the cache on disk (`None` = memory only).
+    pub cache_mb: Option<u32>,
+    pub back_cache_mb: Option<u32>,
+    pub cache_dir: Option<String>,
+    /// Settings → Áudio: amplification in dB (0–10) and stereo downmix, from the start.
+    pub audio_gain_db: f64,
+    pub downmix: bool,
 }
 
 /// What to play.
@@ -212,6 +220,8 @@ pub struct PlayerSnapshot {
     pub mute: bool,
     pub speed: f64,
     pub sub_delay_ms: i64,
+    /// Subtitle timing speed (`sub-speed`): 1 except after a sync found another frame rate.
+    pub sub_speed: f64,
     pub audio_delay_ms: i64,
     pub sub_visible: bool,
     pub hwdec_current: Option<String>,
@@ -226,6 +236,15 @@ pub struct PlayerSnapshot {
     pub av_sync: f64,
     pub dropped_frames: i64,
     pub decoder_dropped_frames: i64,
+    /// Measured monitor refresh (`estimated-display-fps`), 0 when unknown.
+    pub display_fps: f64,
+    /// Refresh rate reported by Windows for the window's monitor (`display-fps`), 0 when unknown.
+    pub display_rate: f64,
+    /// Video timed to the monitor (`display-sync-active`, read every 500 ms): with interpolation, one
+    /// new frame per refresh.
+    pub display_sync: bool,
+    /// Frames shown late because rendering did not keep up (`vo-delayed-frame-count`).
+    pub delayed_frames: i64,
     pub aid: Option<String>,
     pub sid: Option<String>,
     pub tracks: Vec<Track>,
@@ -273,8 +292,17 @@ pub enum PlayerCommand {
     SetSubtitleVisible { visible: bool },
     /// ±60 000 ms.
     SetSubtitleDelay { ms: i64 },
+    /// Subtitle timing speed (`sub-speed`, 0.9–1.1): film time = file time × speed + delay, for a
+    /// file made for another frame rate (25 fps against 23.976, and so on).
+    SetSubtitleSpeed { speed: f64 },
     /// ±60 000 ms. Not exposed by the original Windows player (Android only); added on request.
     SetAudioDelay { ms: i64 },
+    /// Amplification in dB (0 = none), as the original's "Amplificação" (up to +10 dB).
+    SetAudioGain { db: f64 },
+    /// Mixes multichannel audio down to stereo.
+    SetDownmix { stereo: bool },
+    /// One frame forward or back (while paused).
+    FrameStep { back: bool },
     ApplySubtitleStyle { style: SubtitleStyle },
     SetResizeMode { mode: ResizeMode },
     SetMotion { motion: Motion },
@@ -312,6 +340,10 @@ const OBSERVED: &[(u64, &str, std::ffi::c_int)] = &[
     (24, "video-out-params/dw", FORMAT_INT64),
     (25, "video-out-params/dh", FORMAT_INT64),
     (26, "chapter-list", FORMAT_NONE),
+    (27, "estimated-display-fps", FORMAT_DOUBLE),
+    (29, "vo-delayed-frame-count", FORMAT_INT64),
+    (30, "display-fps", FORMAT_DOUBLE),
+    (31, "sub-speed", FORMAT_DOUBLE),
 ];
 
 /// Minimum interval between two snapshots sent to the UI (position updates are frequent).
@@ -387,6 +419,93 @@ pub fn load_options(request: &LoadRequest) -> String {
     options.join(",")
 }
 
+/// What the player calls itself to servers when the addon sends no User-Agent: many hosts refuse
+/// mpv's own `libmpv` (HTTP 403 → "loading failed") while the same link opens in a browser.
+pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// The User-Agent to set for a request, or `None` to keep what the request already carries.
+/// YouTube's video hosts are left as they are (their links are tied to the extractor's client).
+pub fn user_agent_for(request: &LoadRequest) -> Option<&'static str> {
+    let has_agent = request.headers.iter().any(|(name, value)| name.trim().eq_ignore_ascii_case("user-agent") && !value.trim().is_empty());
+    let youtube = request.url.contains("googlevideo.com") || request.url.contains("youtube.com");
+    (!has_agent && !youtube && (request.url.starts_with("http://") || request.url.starts_with("https://"))).then_some(BROWSER_USER_AGENT)
+}
+
+/// A host name or IP address (`cdn.example.com`, `streams.example:443`, `10.0.0.1`): the server of
+/// an addon's stream, which must not be shown.
+fn is_host(word: &str) -> bool {
+    let host = word.split(':').next().unwrap_or(word);
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|l| l.is_empty()) {
+        return false;
+    }
+    if labels.len() == 4 && labels.iter().all(|l| l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit())) {
+        return true;
+    }
+    let tld = labels[labels.len() - 1];
+    (2..=24).contains(&tld.len())
+        && tld.chars().all(|c| c.is_ascii_alphabetic())
+        && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels[..labels.len() - 1].iter().any(|l| l.chars().any(|c| c.is_ascii_alphanumeric()))
+}
+
+/// `word` with a host name in the middle replaced (punctuation around it is kept).
+fn hide_host(word: &str) -> Option<String> {
+    let start = word.find(|c: char| c.is_ascii_alphanumeric())?;
+    let end = word.rfind(|c: char| c.is_ascii_alphanumeric())? + 1;
+    let core = &word[start..end];
+    is_host(core).then(|| format!("{}<servidor>{}", &word[..start], &word[end..]))
+}
+
+/// One mpv/FFmpeg log line made safe to show: addresses and local paths are replaced, so a link
+/// (tokens, debrid keys) or the user's folders never reach the screen.
+pub fn safe_log_line(line: &str) -> String {
+    let words: Vec<String> = line
+        .split_whitespace()
+        .map(|w| {
+            if w.contains("://") || w.starts_with("www.") {
+                "<link>".to_string()
+            } else if w.len() > 2 && w.as_bytes()[1] == b':' && (w.as_bytes()[2] == b'\\' || w.as_bytes()[2] == b'/') {
+                "<arquivo>".to_string()
+            } else if let Some(hidden) = hide_host(w) {
+                hidden
+            } else {
+                w.to_string()
+            }
+        })
+        .collect();
+    let mut text = words.join(" ");
+    if text.chars().count() > 180 {
+        text = text.chars().take(180).collect::<String>() + "…";
+    }
+    text
+}
+
+/// The reason behind mpv's generic "loading failed": the most telling recent log line (HTTP
+/// status, TLS, timeout, connection), else the last one.
+pub fn failure_detail(lines: &[String]) -> Option<String> {
+    const STRONG: &[&str] = &["http error", "server returned", "certificate", "tls", "ssl"];
+    const TELLING: &[&str] = &["http error", "server returned", "forbidden", "not found", "unauthorized", "tls", "ssl", "certificate", "timed out", "timeout", "connection", "refused", "resolve", "invalid data", "end of file", "no such", "too many", "unavailable"];
+    let useful: Vec<&String> = lines
+        .iter()
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            !l.trim().is_empty() && !l.contains("<link>.") && !l.starts_with("[ytdl_hook]") && !l.contains("exiting") && !l.contains("failed to open <link>")
+        })
+        .collect();
+    let has = |l: &str, words: &[&str]| {
+        let l = l.to_ascii_lowercase();
+        words.iter().any(|w| l.contains(w))
+    };
+    useful
+        .iter()
+        .rev()
+        .find(|l| has(l, STRONG))
+        .or_else(|| useful.iter().rev().find(|l| has(l, TELLING)))
+        .or_else(|| useful.last())
+        .map(|l| l.to_string())
+}
+
 pub fn http_header_lines(headers: &[(String, String)]) -> Vec<String> {
     headers
         .iter()
@@ -456,9 +575,22 @@ pub(crate) fn startup_options(video: &VideoConfig, unified_memory_gpu: bool, sha
         set("scale", "spline36");
         set("cscale", "spline36");
     }
-    set("demuxer-max-bytes", "150MiB");
-    set("demuxer-max-back-bytes", "50MiB");
+    set("demuxer-max-bytes", &format!("{}MiB", video.cache_mb.unwrap_or(150).clamp(16, 4096)));
+    set("demuxer-max-back-bytes", &format!("{}MiB", video.back_cache_mb.unwrap_or(50).clamp(8, 2048)));
+    if let Some(dir) = video.cache_dir.as_deref().filter(|d| !d.is_empty()) {
+        set("cache-on-disk", "yes");
+        set("demuxer-cache-dir", dir);
+    }
+    if video.downmix {
+        set("audio-channels", "stereo");
+    }
+    if video.audio_gain_db > 0.0 {
+        set("af", &format!("@gain:lavfi=[volume={:.1}dB]", video.audio_gain_db.clamp(0.0, 10.0)));
+    }
     set("demuxer-seekable-cache", "yes");
+    // YouTube goes through the app's own extractor: mpv's youtube-dl hook (not installed) only
+    // delayed failed links and hid their real error behind "youtube-dl failed".
+    set("ytdl", "no");
     set("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15");
     if let Some(dir) = shader_cache {
         set("gpu-shader-cache-dir", dir);
@@ -527,6 +659,9 @@ impl Player {
         if !headers.is_empty() {
             mpv.set_option_string_list("http-header-fields", &headers)?;
         }
+        if let Some(agent) = user_agent_for(request) {
+            mpv.set_option("user-agent", agent)?;
+        }
         mpv.set_option_i64("wid", container as i64)?;
         mpv.initialize()?;
         // Before the file loads there is no video output yet, so this is immediate. An improvement
@@ -560,8 +695,10 @@ impl Player {
         for &(id, name, format) in OBSERVED {
             mpv.observe(id, name, format)?;
         }
+        // Warnings and errors only, to explain a failed load (never shown with addresses).
+        let _ = mpv.request_log_messages("warn");
 
-        let snapshot = Arc::new(Mutex::new(PlayerSnapshot { session, sub_visible: true, speed: 1.0, motion, enhancement, picture, ..Default::default() }));
+        let snapshot = Arc::new(Mutex::new(PlayerSnapshot { session, sub_visible: true, speed: 1.0, sub_speed: 1.0, motion, enhancement, picture, ..Default::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         let events = {
             let (mpv, stop, snapshot, wanted) = (mpv.clone(), stop.clone(), snapshot.clone(), wanted.clone());
@@ -604,6 +741,9 @@ impl Player {
     pub fn load(&self, request: &LoadRequest) -> Result<(), PlayerError> {
         let mpv = self.mpv();
         mpv.set_property("pause", if request.paused { "yes" } else { "no" })?;
+        if let Some(agent) = user_agent_for(request) {
+            let _ = mpv.set_property("user-agent", agent);
+        }
         let options = load_options(request);
         if options.is_empty() {
             mpv.command(&["loadfile", &request.url])
@@ -634,8 +774,13 @@ impl Player {
                 mpv.set_property("alang", &languages.join(","))?;
                 mpv.set_property("aid", "auto")
             }
-            PlayerCommand::SetSubtitleTrack { id } => mpv.set_property("sid", id),
+            PlayerCommand::SetSubtitleTrack { id } => {
+                // A speed found for one file is wrong for any other.
+                let _ = mpv.set_property_f64("sub-speed", 1.0);
+                mpv.set_property("sid", id)
+            }
             PlayerCommand::AddSubtitle { url, title, lang } => {
+                let _ = mpv.set_property_f64("sub-speed", 1.0);
                 let mut args = vec!["sub-add", url.as_str(), "select"];
                 args.extend(title.as_deref());
                 if title.is_some() {
@@ -664,9 +809,25 @@ impl Player {
             PlayerCommand::SetSubtitleDelay { ms } => {
                 mpv.set_property_f64("sub-delay", (*ms).clamp(-SUBTITLE_DELAY_LIMIT_MS, SUBTITLE_DELAY_LIMIT_MS) as f64 / 1000.0)
             }
+            PlayerCommand::SetSubtitleSpeed { speed } => {
+                let speed = if speed.is_finite() { speed.clamp(0.9, 1.1) } else { 1.0 };
+                mpv.set_property_f64("sub-speed", speed)
+            }
             PlayerCommand::SetAudioDelay { ms } => {
                 mpv.set_property_f64("audio-delay", (*ms).clamp(-AUDIO_DELAY_LIMIT_MS, AUDIO_DELAY_LIMIT_MS) as f64 / 1000.0)
             }
+            PlayerCommand::SetAudioGain { db } => {
+                let db = db.clamp(0.0, 10.0);
+                if db <= 0.0 {
+                    // Removing a filter that is not there is not an error for the user.
+                    let _ = mpv.command(&["af", "remove", "@gain"]);
+                    Ok(())
+                } else {
+                    mpv.command(&["af", "add", &format!("@gain:lavfi=[volume={db:.1}dB]")])
+                }
+            }
+            PlayerCommand::SetDownmix { stereo } => mpv.set_property("audio-channels", if *stereo { "stereo" } else { "auto-safe" }),
+            PlayerCommand::FrameStep { back } => mpv.command(&[if *back { "frame-back-step" } else { "frame-step" }]),
             PlayerCommand::ApplySubtitleStyle { style } => self.apply_subtitle_style(style),
             PlayerCommand::SetResizeMode { mode } => {
                 *self.resize_mode.lock().expect("mode lock") = *mode;
@@ -977,6 +1138,10 @@ fn event_loop(
 ) {
     let mut last_emit = Instant::now() - EMIT_INTERVAL;
     let mut dirty = false;
+    // mpv sends no change event for `display-sync-active`: read it twice a second.
+    let mut sync_read = Instant::now();
+    // The last warning/error lines of the file being opened: the reason of a failed load.
+    let mut recent: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     while !stop.load(Ordering::SeqCst) {
         // SAFETY: this thread is the only one waiting for events on this handle.
         let event = unsafe { &*mpv.wait_event(0.25) };
@@ -995,12 +1160,34 @@ fn event_loop(
             let _ = tuner.set_compare(compare).map_err(|e| eprintln!("[player] compare: {e}"));
         }
         let lowered = tuner.poll();
+        let display_sync = (sync_read.elapsed() >= Duration::from_millis(500)).then(|| {
+            sync_read = Instant::now();
+            mpv.get_flag("display-sync-active").unwrap_or(false)
+        });
         {
             let mut s = snapshot.lock().expect("snapshot lock");
+            if let Some(active) = display_sync.filter(|&active| active != s.display_sync) {
+                s.display_sync = active;
+                dirty = true;
+            }
             match event.event_id {
                 EVENT_NONE => {}
                 EVENT_SHUTDOWN => break,
+                EVENT_LOG_MESSAGE if !event.data.is_null() => {
+                    // SAFETY: LOG_MESSAGE carries an mpv_event_log_message with C strings.
+                    let message = unsafe { &*(event.data as *const MpvEventLogMessage) };
+                    let prefix = unsafe { CStr::from_ptr(message.prefix) }.to_string_lossy();
+                    let text = unsafe { CStr::from_ptr(message.text) }.to_string_lossy();
+                    let line = safe_log_line(&format!("[{prefix}] {}", text.trim()));
+                    if recent.back() != Some(&line) {
+                        recent.push_back(line);
+                        if recent.len() > 16 {
+                            recent.pop_front();
+                        }
+                    }
+                }
                 EVENT_START_FILE => {
+                    recent.clear();
                     s.loaded = false;
                     s.ended = false;
                     s.error = None;
@@ -1018,7 +1205,13 @@ fn event_loop(
                     let end = unsafe { &*(event.data as *const MpvEventEndFile) };
                     match end.reason {
                         END_FILE_EOF => s.ended = true,
-                        END_FILE_ERROR => s.error = Some(error_text(end.error)),
+                        END_FILE_ERROR => {
+                            let lines: Vec<String> = recent.iter().cloned().collect();
+                            s.error = Some(match failure_detail(&lines) {
+                                Some(detail) => format!("{} — {detail}", error_text(end.error)),
+                                None => error_text(end.error),
+                            });
+                        }
                         _ => {}
                     }
                     urgent = true;
@@ -1045,6 +1238,7 @@ fn event_loop(
                         "volume" => { s.volume = f64v().unwrap_or(0.0); urgent = true; }
                         "mute" => { s.mute = flag().unwrap_or(false); urgent = true; }
                         "speed" => { s.speed = f64v().unwrap_or(1.0); urgent = true; }
+                        "sub-speed" => { s.sub_speed = f64v().unwrap_or(1.0); urgent = true; }
                         "sub-delay" => { s.sub_delay_ms = (f64v().unwrap_or(0.0) * 1000.0).round() as i64; urgent = true; }
                         "audio-delay" => { s.audio_delay_ms = (f64v().unwrap_or(0.0) * 1000.0).round() as i64; urgent = true; }
                         "sub-visibility" => { s.sub_visible = flag().unwrap_or(true); urgent = true; }
@@ -1058,6 +1252,9 @@ fn event_loop(
                         "estimated-vf-fps" => s.fps = f64v().unwrap_or(0.0),
                         "frame-drop-count" => s.dropped_frames = i64v().unwrap_or(0),
                         "decoder-frame-drop-count" => s.decoder_dropped_frames = i64v().unwrap_or(0),
+                        "estimated-display-fps" => s.display_fps = f64v().unwrap_or(0.0),
+                        "display-fps" => s.display_rate = f64v().unwrap_or(0.0),
+                        "vo-delayed-frame-count" => s.delayed_frames = i64v().unwrap_or(0),
                         "aid" => { s.aid = string(); urgent = true; }
                         "sid" => { s.sid = string(); urgent = true; }
                         "track-list" => { s.tracks = read_tracks(&mpv); urgent = true; }
@@ -1097,6 +1294,37 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(url: &str, headers: Vec<(String, String)>) -> LoadRequest {
+        LoadRequest { url: url.into(), headers, start_seconds: 0.0, paused: false, video: VideoConfig::default(), audio_url: None }
+    }
+
+    #[test]
+    fn failed_load_keeps_the_real_reason_without_links() {
+        let lines = vec![
+            safe_log_line("[ffmpeg] https: HTTP error 403 Forbidden"),
+            safe_log_line("[stream] Failed to open https://cdn.test/v.mkv?token=segredo."),
+            safe_log_line("[cplayer] Exiting... (Errors when loading file)"),
+            safe_log_line("[ytdl_hook] youtube-dl failed: not found or not enough permissions"),
+        ];
+        assert_eq!(failure_detail(&lines).as_deref(), Some("[ffmpeg] https: HTTP error 403 Forbidden"));
+        assert!(!safe_log_line("open https://x.test/a?k=1 now").contains("x.test"));
+        assert_eq!(safe_log_line(r"[file] C:\Users\Nome\v.mkv missing"), "[file] <arquivo> missing");
+        assert_eq!(failure_detail(&[]), None);
+        assert_eq!(
+            safe_log_line("[ffmpeg] tcp: Failed to resolve hostname streams.example: The name does not resolve for the supplied parameters"),
+            "[ffmpeg] tcp: Failed to resolve hostname <servidor>: The name does not resolve for the supplied parameters"
+        );
+        assert_eq!(safe_log_line("Connection to tcp://x refused by 10.0.0.12:8080."), "Connection to <link> refused by <servidor>.");
+        assert_eq!(safe_log_line("[ffmpeg] https: HTTP error 403 Forbidden"), "[ffmpeg] https: HTTP error 403 Forbidden");
+    }
+
+    #[test]
+    fn browser_user_agent_only_when_the_addon_sends_none() {
+        assert_eq!(user_agent_for(&request("https://cdn.test/v.mkv", vec![])), Some(BROWSER_USER_AGENT));
+        assert_eq!(user_agent_for(&request("https://cdn.test/v.mkv", vec![("User-Agent".into(), "VLC/3".into())])), None);
+        assert_eq!(user_agent_for(&request("https://rr1.googlevideo.com/videoplayback", vec![])), None);
+    }
 
     fn value<'a>(opts: &'a [(String, String)], key: &str) -> Vec<&'a str> {
         opts.iter().filter(|(k, _)| k == key).map(|(_, v)| v.as_str()).collect()

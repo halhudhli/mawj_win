@@ -7,6 +7,11 @@ import { api, errorText, onDataEpoch, onProfilesChanged, reloadProfileData } fro
 import { listen } from "./tauri";
 import { LockScreen } from "./screens/LockScreen";
 import { Welcome } from "./screens/Welcome";
+import { startAppLanguage } from "./appLanguage";
+import { startCardStyle } from "./cardStyle";
+import { useToasts } from "./toast";
+import { HoverPreview } from "./components/HoverPreview";
+import { ResumePrompt, WhoIsWatching, chooserOnLaunch } from "./components/LaunchScreens";
 import { PinDialog } from "./components/PinDialog";
 import { ProfileMenu, ProfilesDialog } from "./components/ProfileMenu";
 import { Sidebar, type Tab } from "./components/Sidebar";
@@ -15,14 +20,16 @@ import { FullPlayer } from "./player/FullPlayer";
 import { usePlayer } from "./player/PlayerContext";
 import { Details } from "./screens/Details";
 import { Folder } from "./screens/Folder";
+import { TmdbEntity } from "./screens/TmdbEntity";
+import { DiscordPresenceSync } from "./components/DiscordPresence";
 import { Home } from "./screens/Home";
 import { Library } from "./screens/Library";
 import { resumeTarget } from "./library";
 import { LiveTv } from "./screens/LiveTv";
 import { Search } from "./screens/Search";
 import { Settings } from "./screens/Settings";
+import { metaRef, type Bootstrap, type CollectionView, type FolderView, type HistoryEntry, type MetaPreview, type MetaRef, type ProfilesView, type TmdbEntityKind } from "./types";
 import { t } from "./i18n";
-import { metaRef, type Bootstrap, type CollectionView, type FolderView, type HistoryEntry, type MetaPreview, type MetaRef, type ProfilesView } from "./types";
 
 
 export function App() {
@@ -31,10 +38,16 @@ export function App() {
   useEffect(() => {
     api.appMode().then(setAppMode, () => setAppMode("app"));
   }, []);
-  const [boot, setBoot] = useState<Bootstrap | null>(null);
+  const [, setBoot] = useState<Bootstrap | null>(null); // (addon failures are shown in Settings → Addons)
   const [bootError, setBootError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("home");
-  const [details, setDetails] = useState<MetaRef | null>(null);
+  /** Pages over the tabs: a title's details, and from it other titles or a person's/studio's page
+   *  (TMDB); "Voltar" returns to the one below. */
+  const [stack, setStack] = useState<Overlay[]>([]);
+  const top = stack.length > 0 ? stack[stack.length - 1] : null;
+  const details = top?.kind === "details" ? top.ref : null;
+  const setDetails = useCallback((ref: MetaRef | null) => setStack(ref ? [{ kind: "details", ref }] : []), []);
+  const back = useCallback(() => setStack((s) => s.slice(0, -1)), []);
   /** Collection folder opened from Home (stays under the details of a title opened from it). */
   const [folder, setFolder] = useState<{ collection: CollectionView; folder: FolderView } | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -57,6 +70,8 @@ export function App() {
     api.profilesList().then(setProfiles, () => setProfilesFailed(true));
     api.welcomeNeeded().then((needed) => setWelcome(needed ? "waiting" : "none"), () => setWelcome("none"));
     startAccount();
+    startCardStyle();
+    startAppLanguage();
     // The event listeners just registered must hear the first sync.
     const ready = window.setTimeout(() => void api.appReady().catch(() => {}), 200);
     return () => window.clearTimeout(ready);
@@ -122,7 +137,7 @@ export function App() {
         if (player.session) await player.close();
         setProfiles(await api.profileSwitch(index));
       } catch (e) {
-        setOpenError(t("app.switchFailed", { error: errorText(e) }));
+        setOpenError(t("Não foi possível trocar de perfil: {error}", { error: errorText(e) }));
       } finally {
         setSwitching(null);
       }
@@ -146,11 +161,24 @@ export function App() {
   const open = useCallback((item: MetaPreview) => {
     const ref = metaRef(item);
     if (typeof ref === "string") {
-      setOpenError(t("app.openFailed", { name: item.name, reason: ref }));
+      setOpenError(t("Não foi possível abrir “{name}”: {error}.", { name: item.name, error: ref }));
       return;
     }
     setOpenError(null);
     setDetails(ref);
+  }, [setDetails]);
+  /** Another title opened from a details or TMDB page: on top of it. */
+  const push = useCallback((item: MetaPreview) => {
+    const ref = metaRef(item);
+    if (typeof ref === "string") {
+      setOpenError(t("Não foi possível abrir “{name}”: {error}.", { name: item.name, error: ref }));
+      return;
+    }
+    setOpenError(null);
+    setStack((s) => [...s.slice(-15), { kind: "details", ref }]);
+  }, []);
+  const pushEntity = useCallback((kind: TmdbEntityKind, id: number, name: string) => {
+    setStack((s) => [...s.slice(-15), { kind: "entity", entity: { kind, id, name } }]);
   }, []);
 
   // Continue watching / history: the title's details with that movie/episode selected and its
@@ -158,12 +186,15 @@ export function App() {
   const resume = useCallback((entry: HistoryEntry) => {
     setOpenError(null);
     setDetails({ contentType: entry.metaType, id: entry.metaId, name: entry.title, resume: resumeTarget(entry) });
-  }, []);
+  }, [setDetails]);
   const openEntry = useCallback((entry: HistoryEntry) => {
     setOpenError(null);
     setDetails({ contentType: entry.metaType, id: entry.metaId, name: entry.title });
-  }, []);
+  }, [setDetails]);
 
+  const toasts = useToasts();
+  // "Quem está assistindo?" once per launch, with more than one profile.
+  const [chooser, setChooser] = useState(chooserOnLaunch);
   const full = player.session?.view === "full";
   const profile = profiles?.profiles.find((p) => p.index === profiles.active) ?? null;
   const dataKey = `${profileEpoch}-${addonsEpoch}`;
@@ -180,9 +211,27 @@ export function App() {
     );
   }
 
+  if (chooser && profiles && profiles.profiles.length > 1) {
+    return (
+      <div className="gate-page">
+        <WhoIsWatching
+          view={profiles}
+          onPick={(index) => {
+            setChooser(false);
+            if (index !== profiles.active) void switchProfile(index);
+          }}
+          onManage={() => {
+            setChooser(false);
+            setManage(true);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <>
-      <div className={`shell ${full ? "behind-player" : ""}`} aria-hidden={full}>
+      <div className={`shell ${full ? "behind-player" : ""} ${tab === "settings" && top === null ? "on-settings" : ""} ${tab === "tv" && top === null ? "on-livetv" : ""} ${tab === "library" && top === null ? "on-library" : ""} ${tab === "search" && top === null ? "on-search" : ""} ${tab === "home" && top === null && folder === null ? "on-home" : ""}`} aria-hidden={full}>
         <Sidebar current={tab} onSelect={select} profile={profile} onProfile={() => setMenu((m) => !m)} />
         {menu && profiles && (
           <ProfileMenu view={profiles} busy={switching !== null} onSwitch={(i) => void switchProfile(i)} onManage={() => { setMenu(false); setManage(true); }} onClose={() => setMenu(false)} />
@@ -196,35 +245,48 @@ export function App() {
         )}
         {manage && profiles && <ProfilesDialog view={profiles} onChanged={setProfiles} onClose={() => setManage(false)} />}
         {switching !== null && (
-          <div className="switching" role="status" data-testid="profile-switching">{t("app.switching", { name: switching || t("app.switchingOther") })}</div>
+          <div className="switching" role="status" data-testid="profile-switching">{t("Trocando para")} {switching || t("outro perfil")}…</div>
         )}
         <main className="content">
-          <UpdateBanner automatic={appMode === "app"} />
-          {bootError && <div className="banner error">{t("app.bootFailed", { error: bootError })}</div>}
+          <UpdateBanner automatic={appMode === "app"} waiting={full} />
+          {bootError && <div className="banner error">{t("Não foi possível ler os dados do Nuvio Astra:")} {bootError}</div>}
           {openError && <div className="banner error" role="alert">{openError}</div>}
-          {boot && boot.addonsFailed > 0 && (
-            <div className="banner">{t("app.addonsFailed", { count: boot.addonsFailed, total: boot.addonsEnabled })}</div>
-          )}
-          <div className="screen" hidden={details !== null || folder !== null || tab !== "home"}>
-            <Home key={dataKey} onOpen={open} onResume={resume} onOpenFolder={(collection, f) => setFolder({ collection, folder: f })} />
+          {/* Addons that did not respond are shown in Settings → Conteúdo → Addons, not over the app. */}
+          <div className="screen" hidden={top !== null || folder !== null || tab !== "home"}>
+            <Home key={dataKey} onOpen={open} onResume={resume} onOpenEntry={openEntry} onOpenFolder={(collection, f) => setFolder({ collection, folder: f })} />
           </div>
           {folder && tab === "home" && (
-            <div className="screen" hidden={details !== null}>
+            <div className="screen" hidden={top !== null}>
               <Folder key={`${dataKey}/${folder.collection.id}/${folder.folder.id}`} collection={folder.collection} folder={folder.folder} onOpen={open} onBack={() => setFolder(null)} />
             </div>
           )}
-          {tab === "search" && <div className="screen" hidden={details !== null}><Search key={dataKey} onOpen={open} /></div>}
+          {tab === "search" && <div className="screen" hidden={top !== null}><Search key={dataKey} onOpen={open} /></div>}
           {tab === "tv" && <div className="screen screen-fill"><LiveTv key={dataKey} /></div>}
-          {tab === "library" && <div className="screen" hidden={details !== null}><Library key={profileEpoch} onOpen={open} onResume={resume} onOpenEntry={openEntry} /></div>}
-          {tab === "settings" && <div className="screen screen-fill" hidden={details !== null}><Settings key={profileEpoch} /></div>}
+          {tab === "library" && <div className="screen" hidden={top !== null}><Library key={profileEpoch} onOpen={open} onResume={resume} onOpenEntry={openEntry} /></div>}
+          {tab === "settings" && <div className="screen screen-fill" hidden={top !== null}><Settings key={profileEpoch} /></div>}
+          {top?.kind === "entity" && (
+            <div className="screen">
+              <TmdbEntity key={`${stack.length}/${top.entity.kind}/${top.entity.id}`} {...top.entity} onBack={back} onOpen={push} />
+            </div>
+          )}
           {details && (
             <div className="screen">
-              <Details key={`${details.contentType}/${details.id}/${details.resume?.videoId ?? ""}`} item={details} onBack={() => setDetails(null)} />
+              <Details key={`${stack.length}/${details.contentType}/${details.id}/${details.resume?.videoId ?? ""}`} item={details} onBack={back} onOpen={push} onEntity={pushEntity} />
             </div>
           )}
         </main>
       </div>
       {full && <FullPlayer />}
+      <HoverPreview />
+      <DiscordPresenceSync tab={tab} viewing={details?.name ?? (top?.kind === "entity" ? top.entity.name : null)} />
+      {!full && <ResumePrompt onResume={resume} />}
+      {toasts.length > 0 && (
+        <div className="toasts" role="status" aria-live="polite">
+          {toasts.map((t) => <div key={t.id} className={`toast ${t.error ? "error" : ""}`}>{t.text}</div>)}
+        </div>
+      )}
     </>
   );
 }
+
+type Overlay = { kind: "details"; ref: MetaRef } | { kind: "entity"; entity: { kind: TmdbEntityKind; id: number; name: string } };

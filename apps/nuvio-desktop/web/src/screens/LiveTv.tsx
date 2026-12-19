@@ -7,18 +7,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, dataEpoch, errorText, onDataEpoch } from "../api";
 import { AddonPicker } from "../components/AddonPicker";
 import { EpgGuide } from "../components/EpgGuide";
-import { usePlayer } from "../player/PlayerContext";
+import { M3uDialog } from "../components/M3uDialog";
+import { MatchesPanel } from "../components/MatchesPanel";
+import { streamSource, usePlayer } from "../player/PlayerContext";
 import { PlayerControls } from "../player/PlayerControls";
 import { PlayerSurface } from "../player/PlayerSurface";
-import type { Channel, ChannelList } from "../types";
-import { intlLocale, t } from "../i18n";
-import { backendText } from "../i18n/backend";
+import type { Channel, ChannelList, StreamEntry } from "../types";
+import { addonLabel, locale, t } from "../i18n";
+import { message } from "../rustErrors";
+import { PlayerState } from "../player/PlayerState";
 
 const ALL = "__all__";
 const FAVORITES = "__favorites__";
-// Channels without a category (the addon sent none); shown in the interface language.
-const OTHER = "Outros";
-const categoryName = (name: string) => (name === OTHER ? t("tv.other") : name);
+const MATCHES = "__matches__";
 
 // Chosen channel addons, remembered between visits: `null` = all of them (including addons that
 // appear later), otherwise exactly the checked ones (an empty list shows no channel).
@@ -37,6 +38,14 @@ function saveAddons(v: string[] | null) {
   } catch {
     /* not persisted: still applied for this visit */
   }
+}
+
+/** The streams one channel offers (an addon may join several servers of the same channel):
+ * named by their own text when it tells them apart, otherwise "Fonte 1", "Fonte 2"… */
+function sourceLabels(streams: StreamEntry[]): string[] {
+  const own = streams.map((s) => (s.name ?? "").split("\n")[0].trim() || (s.description ?? "").split("\n")[0].trim());
+  const distinct = new Set(own).size === own.length && own.every((l) => l && l.length <= 28);
+  return own.map((l, i) => (distinct ? l : t("Fonte {n}", { n: i + 1 })));
 }
 
 let channelsCache: ChannelList | null = null;
@@ -60,7 +69,10 @@ export function LiveTv() {
   const [current, setCurrent] = useState<Channel | null>(null);
   const [resolving, setResolving] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
+  const [sources, setSources] = useState<StreamEntry[]>([]);
+  const [source, setSource] = useState(0);
   const [reloading, setReloading] = useState(false);
+  const [m3u, setM3u] = useState(false);
   const request = useRef(0);
 
   useEffect(() => {
@@ -83,7 +95,7 @@ export function LiveTv() {
   const addonOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const c of list?.channels ?? []) counts.set(c.addonName, (counts.get(c.addonName) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0], intlLocale()));
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0], locale()));
   }, [list]);
   // A remembered addon that no longer provides channels is ignored.
   // A remembered choice whose addons no longer provide channels falls back to all of them.
@@ -99,14 +111,14 @@ export function LiveTv() {
   );
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const c of pool) for (const g of c.genres.length ? c.genres : [OTHER]) counts.set(g, (counts.get(g) ?? 0) + 1);
+    for (const c of pool) for (const g of c.genres.length ? c.genres : [t("Outros")]) counts.set(g, (counts.get(g) ?? 0) + 1);
     // Same order as the full list.
     return (list?.categories ?? []).filter(([name]) => counts.has(name)).map(([name]) => [name, counts.get(name)!] as [string, number]);
   }, [pool, list]);
   const favoriteCount = useMemo(() => pool.filter((c) => favoriteSet.has(c.key)).length, [pool, favoriteSet]);
   useEffect(() => {
-    // The chosen category is not offered by the chosen addons: back to "Todos".
-    if (category !== ALL && category !== FAVORITES && !categories.some(([n]) => n === category)) setCategory(ALL);
+    // The chosen category is not offered by the chosen addons: back to t("Todos").
+    if (category !== ALL && category !== FAVORITES && category !== MATCHES && !categories.some(([n]) => n === category)) setCategory(ALL);
   }, [categories, category]);
 
   const visible = useMemo(() => {
@@ -114,7 +126,7 @@ export function LiveTv() {
     return pool.filter((c) => {
       if (category === FAVORITES && !favoriteSet.has(c.key)) return false;
       if (category !== ALL && category !== FAVORITES) {
-        const cats = c.genres.length ? c.genres : [OTHER];
+        const cats = c.genres.length ? c.genres : [t("Outros")];
         if (!cats.includes(category)) return false;
       }
       return !q || c.name.toLowerCase().includes(q) || c.genres.some((g) => g.toLowerCase().includes(q));
@@ -127,14 +139,18 @@ export function LiveTv() {
     const id = ++request.current;
     setCurrent(channel);
     setChannelError(null);
+    setSources([]);
+    setSource(0);
     setResolving(true);
     try {
       const groups = await api.liveTvResolve(channel.key);
       if (id !== request.current) return;
-      const stream = groups.flatMap((g) => g.streams).find((s) => s.kind === "direct");
+      const direct = groups.flatMap((g) => g.streams).filter((s) => s.kind === "direct");
+      setSources(direct);
+      const stream = direct[0];
       if (!stream) {
         const reason = groups.find((g) => g.error)?.error;
-        setChannelError(reason ? t("tv.addonError", { reason: backendText(reason) }) : t("tv.noStream"));
+        setChannelError(reason ? t("O addon respondeu com erro: {error}", { error: message(reason) }) : t("O addon não forneceu um stream reproduzível para este canal."));
         return;
       }
       // Leaving fullscreen returns to this preview (FullPlayer uses `returnTo`).
@@ -142,6 +158,7 @@ export function LiveTv() {
         title: channel.name,
         subtitle: channel.addonName,
         live: true,
+        source: streamSource(stream),
         view: "embedded",
         returnTo: "embedded",
       });
@@ -152,11 +169,46 @@ export function LiveTv() {
     }
   };
 
+  /** Another server of the channel being watched. */
+  const pick = async (index: number) => {
+    const stream = sources[index];
+    if (!stream || !current || index === source) return;
+    const id = ++request.current;
+    setSource(index);
+    setChannelError(null);
+    setResolving(true);
+    try {
+      await player.play(() => api.playStream(stream.key, null), {
+        title: current.name,
+        subtitle: current.addonName,
+        live: true,
+        source: streamSource(stream),
+        view: "embedded",
+        returnTo: "embedded",
+      });
+    } catch (e) {
+      if (id === request.current) setChannelError(errorText(e));
+    } finally {
+      if (id === request.current) setResolving(false);
+    }
+  };
+
+  // Over the video: the channel's error (resolving or playing), trying again, the next server.
+  const failure = current ? channelError ?? player.error : null;
+  const retry = current ? () => void tune(current) : undefined;
+  const otherSource = sources.length > 1 ? () => void pick((source + 1) % sources.length) : undefined;
+
+  /** A TV channel named for a game: searched among all channels. */
+  const searchChannel = (name: string) => {
+    setCategory(ALL);
+    setQuery(name);
+  };
+
   const toggleFavorite = async (key: string) => {
     try {
       setFavorites(await api.liveTvToggleFavorite(key));
     } catch (e) {
-      setChannelError(t("tv.favoriteFailed", { error: errorText(e) }));
+      setChannelError(t("Não foi possível salvar o favorito: {error}", { error: errorText(e) }));
     }
   };
 
@@ -171,70 +223,99 @@ export function LiveTv() {
       channelsCache = l;
       setList(l);
     } catch (e) {
-      setChannelError(t("tv.reloadFailed", { error: errorText(e) }));
+      setChannelError(t("Não foi possível recarregar: {error}", { error: errorText(e) }));
     } finally {
       setReloading(false);
     }
   };
 
-  const categoryTitle = category === ALL ? t("tv.allChannels") : category === FAVORITES ? t("tv.favorites") : categoryName(category);
+  /** A playlist was added or removed: the channel list is read again (addons are not asked). */
+  const playlistsChanged = () => {
+    const epoch = dataEpoch();
+    api.liveTvChannels().then((l) => {
+      if (epoch !== dataEpoch()) return;
+      channelsCache = l;
+      setList(l);
+    }, () => {});
+  };
+
+  const categoryTitle = category === ALL ? t("Todos os canais") : category === FAVORITES ? t("Favoritos") : category;
 
   const goFullscreen = async () => {
     if (!player.session) return;
     player.setView("full");
     await player.setWindowFullscreen(true);
   };
-  if (error) return <div className="screen-message">{t("tv.loadFailed", { error })}</div>;
+  if (error) return <div className="screen-message">{t("Não foi possível carregar os canais: {error}", { error })}</div>;
 
   return (
     <div className="livetv">
+      <div className="livetv-backdrop" aria-hidden />
+      {m3u && <M3uDialog onClose={() => setM3u(false)} onChanged={playlistsChanged} />}
       <header className="livetv-header">
+        <h1 className="livetv-panel-title">{t("Canais")}</h1>
         <div className="search-bar livetv-search">
-          <input type="search" placeholder={t("tv.searchPlaceholder")} value={query} onChange={(e) => setQuery(e.target.value)} aria-label={t("tv.searchLabel")} />
+          <input type="search" placeholder={t("Buscar canal ou categoria")} value={query} onChange={(e) => setQuery(e.target.value)} aria-label={t("Buscar canal")} />
           <AddonPicker options={addonOptions} selected={activeAddons} onChange={setAddons} />
           <button
             className={`livetv-reload ${reloading ? "spinning" : ""}`}
             onClick={() => void reload()}
             disabled={reloading || !list}
-            title={activeAddons && activeAddons.length ? t("tv.reloadSelected") : t("tv.reloadAll")}
-            aria-label={t("tv.reloadAll")}
+            title={activeAddons && activeAddons.length ? t("Recarregar os addons selecionados") : t("Recarregar os addons de canais")}
+            aria-label={t("Recarregar addons de canais")}
             data-testid="livetv-reload"
           >
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M20 11a8 8 0 0 0-14.6-4.5L4 8" /><path d="M4 3v5h5" /><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16" /><path d="M20 21v-5h-5" />
             </svg>
           </button>
+          <button className="livetv-m3u" onClick={() => setM3u(true)} title={t("Adicionar ou remover listas M3U")} data-testid="m3u-open">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 6h11" /><path d="M4 12h11" /><path d="M4 18h7" /><path d="M18 15v6" /><path d="M15 18h6" />
+            </svg>
+            <span>{t("Listas M3U")}</span>
+          </button>
         </div>
       </header>
 
-      <nav className="livetv-categories" aria-label={t("tv.categories")}>
+      <nav className="livetv-categories" aria-label={t("Categorias de canais")}>
         <button className={`cat-item ${category === ALL ? "active" : ""}`} onClick={() => setCategory(ALL)}>
-          <span className="cat-name">{t("tv.all")}</span> {list && <span className="count">{pool.length}</span>}
+          <span className="cat-name">{t("Todos")}</span> {list && <span className="count">{pool.length}</span>}
         </button>
         <button className={`cat-item ${category === FAVORITES ? "active" : ""}`} onClick={() => setCategory(FAVORITES)}>
-          <span className="cat-name">{t("tv.favoritesStar")}</span> <span className="count">{favoriteCount}</span>
+          <span className="cat-name">{t("★ Favoritos")}</span> <span className="count">{favoriteCount}</span>
+        </button>
+        <button className={`cat-item ${category === MATCHES ? "active" : ""}`} onClick={() => setCategory(MATCHES)} data-testid="matches-category">
+          <span className="cat-name">{t("⚽ Jogos de hoje")}</span>
         </button>
         <div className="cat-divider" aria-hidden />
         {categories.map(([name, count]) => (
           <button key={name} className={`cat-item ${category === name ? "active" : ""}`} onClick={() => setCategory(name)} title={name}>
-            <span className="cat-name">{categoryName(name)}</span> <span className="count">{count}</span>
+            <span className="cat-name">{name}</span> <span className="count">{count}</span>
           </button>
         ))}
       </nav>
 
+      <div className="livetv-divider" aria-hidden />
+
+      {category === MATCHES ? (
+        <div className="channel-list">
+          <MatchesPanel channels={list?.channels ?? []} onTune={(c) => void tune(c)} onSearch={searchChannel} />
+        </div>
+      ) : (
       <div className="channel-list" role="list">
         <div className="channel-list-title">
           <span>{categoryTitle}</span>
-          <span className="muted small">{t("tv.channelCount", { count: visible.length })}</span>
+          <span className="muted small">{t("{count} canais", { count: visible.length })}</span>
         </div>
-        {!list && <div className="screen-message">{t("tv.loading")}</div>}
+        {!list && <div className="screen-message">{t("Carregando canais…")}</div>}
         {list && !visible.length && (
           <div className="screen-message muted">
             {!list.channels.length
-              ? t("tv.noAddons")
+              ? t("Nenhum addon instalado fornece canais de TV.")
               : activeAddons !== null && activeAddons.length === 0
-                ? t("tv.noneSelected")
-                : t("tv.noneInFilter")}
+                ? t("Nenhum addon de canais selecionado. Escolha um ou mais no seletor ao lado da busca.")
+                : t("Nenhum canal neste filtro.")}
           </div>
         )}
         {visible.map((c) => (
@@ -243,12 +324,12 @@ export function LiveTv() {
               <span className="channel-logo">{c.logo ? <img src={c.logo} alt="" loading="lazy" decoding="async" /> : c.name.slice(0, 2)}</span>
               <span className="channel-text">
                 <span className="channel-name">{c.name}</span>
-                <span className="muted small">{c.addonName}</span>
+                <span className="muted small">{addonLabel(c.addonName)}</span>
               </span>
             </button>
             <button
               className={`fav ${favoriteSet.has(c.key) ? "on" : ""}`}
-              aria-label={favoriteSet.has(c.key) ? t("tv.removeFavorite") : t("tv.addFavorite")}
+              aria-label={favoriteSet.has(c.key) ? t("Remover dos favoritos") : t("Adicionar aos favoritos")}
               aria-pressed={favoriteSet.has(c.key)}
               onClick={() => void toggleFavorite(c.key)}
             >
@@ -256,16 +337,18 @@ export function LiveTv() {
             </button>
           </div>
         ))}
-        {list && list.failedCatalogs > 0 && <div className="muted small pad">{t("tv.failedCatalogs", { count: list.failedCatalogs })}</div>}
+        {list && list.failedCatalogs > 0 && <div className="muted small pad">{list.failedCatalogs} {t("catálogo(s) de TV não responderam.")}</div>}
       </div>
+      )}
 
       <aside className="livetv-preview">
-        <PlayerSurface active={embedded} className="preview-hole">
-          {!embedded && (
-            <div className="hole-placeholder">
-              {resolving ? t("tv.tuning") : current ? "" : t("tv.choose")}
-            </div>
-          )}
+        <PlayerSurface active={embedded} playback={player.session} className="preview-hole">
+          {!embedded && (current && (resolving || failure) ? (
+            <PlayerState snapshot={null} live compact resolving={resolving} error={failure} source={sources[source] ? streamSource(sources[source]) : null} onRetry={retry} onSources={otherSource} />
+          ) : (
+            <div className="hole-placeholder">{current ? "" : t("Escolha um canal para assistir")}</div>
+          ))}
+          {embedded && <PlayerState snapshot={player.snapshot} live compact resolving={resolving} error={failure} source={sources[source] ? streamSource(sources[source]) : null} onRetry={retry} onSources={otherSource} />}
           {embedded && (
             <PlayerControls
               snapshot={player.snapshot}
@@ -281,19 +364,34 @@ export function LiveTv() {
             <>
               <div className="preview-title">
                 {current.logo && <img src={current.logo} alt="" />}
-                <div>
+                <div className="preview-name">
                   <h2>{current.name}</h2>
-                  <div className="muted small">{t("tv.source", { addon: current.addonName })}</div>
+                  <div className="muted small">{t("Origem: {name}", { name: addonLabel(current.addonName) })}</div>
                 </div>
+                {sources.length > 1 && (
+                  <div className="channel-sources" role="radiogroup" aria-label={t("Fontes")} data-testid="channel-sources">
+                    {sourceLabels(sources).map((label, i) => (
+                      <button
+                        key={sources[i].key}
+                        role="radio"
+                        aria-checked={i === source}
+                        className={i === source ? "active" : ""}
+                        onClick={() => void pick(i)}
+                        disabled={resolving && i !== source}
+                        title={[sources[i].name, sources[i].description].filter(Boolean).join("\n") || label}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-              {resolving && <div className="muted">{t("tv.resolving")}</div>}
-              {(channelError || player.error) && <div className="row-error">{channelError ?? t("details.playFailed", { error: player.error })}</div>}
               <div className="preview-epg" data-testid="preview-epg">
                 <EpgGuide channelKey={current.key} />
               </div>
             </>
           ) : (
-            <div className="muted">{t("tv.resolveNote")}</div>
+            <div className="muted">{t("Os streams são resolvidos somente ao escolher um canal.")}</div>
           )}
         </div>
       </aside>

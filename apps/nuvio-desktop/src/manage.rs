@@ -132,7 +132,7 @@ async fn build_view(state: &AppState) -> Result<AddonsView, String> {
             .iter()
             .map(|a| {
                 let manifest = if a.enabled { by_url.get(a.manifest_url.as_str()).copied() } else { None };
-                view_of(&a.manifest_url, a.enabled, manifest, a.summary.as_ref(), loaded.errors.get(&a.manifest_url))
+                view_of(&a.manifest_url, a.enabled, manifest, a.summary.as_ref(), loaded.errors.get(&a.manifest_url).cloned().or_else(|| state.addons.late_error(&a.manifest_url)).as_ref())
             })
             .collect(),
     })
@@ -256,7 +256,7 @@ pub fn addon_configure(state: State<'_, AppState>, key: String) -> Result<(), St
 }
 
 #[cfg(windows)]
-fn open_in_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -269,7 +269,7 @@ fn open_in_browser(url: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn open_in_browser(_: &str) -> Result<(), String> {
+pub(crate) fn open_in_browser(_: &str) -> Result<(), String> {
     Err("not supported".into())
 }
 
@@ -344,13 +344,17 @@ pub fn profile_create(state: State<'_, AppState>, name: String, color: String, u
 }
 
 #[tauri::command]
-pub fn profile_update(state: State<'_, AppState>, index: i64, name: String, color: String, uses_primary_addons: bool, avatar_id: Option<String>) -> Result<ProfilesView, String> {
+pub fn profile_update(state: State<'_, AppState>, index: i64, name: String, color: String, uses_primary_addons: bool, avatar_id: Option<String>, avatar_url: Option<String>) -> Result<ProfilesView, String> {
     state.ensure_unlocked()?;
     let before = state.app_store.profiles().map_err(|e| e.to_string())?;
     profile_result(state.app_store.update_profile(index, &name, &color, uses_primary_addons))?;
     if let Some(avatar) = avatar_id {
         // "" = back to color and initial.
         profile_result(state.app_store.set_profile_avatar(index, Some(avatar)))?;
+    }
+    if let Some(url) = avatar_url {
+        // A picture by address (GIFs too); "" = remove it.
+        profile_result(state.app_store.set_profile_picture(index, Some(url)))?;
     }
     state.request_sync();
     let after = state.app_store.profiles().map_err(|e| e.to_string())?;
@@ -495,6 +499,11 @@ mod ipc_tests {
             playing: Default::default(),
             subtitle_choice: Default::default(),
             next_up: Default::default(),
+            torbox: nuvio_core::torbox::Torbox::new().unwrap(),
+            debrid_client: nuvio_core::debrid::Debrid::new().unwrap(),
+            debrid: Default::default(),
+            downloads: Default::default(),
+            parental: Default::default(),
         };
         let app = mock_builder()
             .manage(state)

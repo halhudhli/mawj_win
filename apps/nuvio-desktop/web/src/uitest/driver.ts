@@ -173,11 +173,17 @@ async function back() {
   await sleep(300);
 }
 
-/** Sets a <select>/<input> like a user (React sees the native event). */
-function setValue(el: HTMLSelectElement | HTMLInputElement, value: string) {
-  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
-  Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
-  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+/** Sets an <input> like a user (React sees the native event), or picks an item of one of the app's
+ *  lists (`.ui-select`): opens it and clicks the item. */
+function setValue(el: HTMLElement, value: string) {
+  if (el.classList.contains("ui-select")) {
+    el.click();
+    window.setTimeout(() => document.querySelector<HTMLElement>(`.ui-select-pop [data-value="${CSS.escape(value)}"]`)?.click(), 60);
+    return;
+  }
+  const input = el as HTMLInputElement;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 async function openSettings(sectionId: string): Promise<boolean> {
@@ -230,12 +236,12 @@ async function settingsWrite(): Promise<Record<string, unknown>> {
     heroEnabled: before.home.heroEnabled,
   };
   await openSettings("playback");
-  setValue($<HTMLSelectElement>('select[data-setting="resizeMode"]')!, "Stretch");
+  setValue($<HTMLElement>('.ui-select[data-setting="resizeMode"]')!, "Stretch");
   await waitSaved("set image mode Stretch");
-  setValue($<HTMLSelectElement>('select[data-setting="decoderPriority"]')!, "2");
+  setValue($<HTMLElement>('.ui-select[data-setting="decoderPriority"]')!, "2");
   await waitSaved("set decoder software only");
   await openSettings("audio");
-  setValue($<HTMLSelectElement>('select[aria-label="Idioma de áudio preferido"]')!, "en");
+  setValue($<HTMLElement>('.ui-select[aria-label="Idioma de áudio preferido"]')!, "en");
   await waitSaved("set audio language en");
   await openSettings("subtitles");
   setValue($<HTMLInputElement>('input[aria-label="Tamanho da legenda"]')!, "24");
@@ -273,8 +279,8 @@ async function settingsWrite(): Promise<Record<string, unknown>> {
 /** Phase 2 (after a restart): the values are still there; then the originals are restored. */
 async function settingsVerify(original: { resizeMode: string; decoderPriority: number; fontSizeSp: number; preferredAudioLanguage: string; heroEnabled: boolean }) {
   await openSettings("playback");
-  const resize = $<HTMLSelectElement>('select[data-setting="resizeMode"]')?.value;
-  const decoder = $<HTMLSelectElement>('select[data-setting="decoderPriority"]')?.value;
+  const resize = $<HTMLElement>('.ui-select[data-setting="resizeMode"]')?.dataset.value;
+  const decoder = $<HTMLElement>('.ui-select[data-setting="decoderPriority"]')?.dataset.value;
   await openSettings("subtitles");
   const font = $<HTMLInputElement>('input[aria-label="Tamanho da legenda"]')?.value;
   await openSettings("home");
@@ -430,7 +436,7 @@ async function favoritesGrid(movie: Opened, series: Opened) {
   const s = cards().find((c) => c.dataset.id === series.id);
   check("library favorites: both titles in the grid", !!grid && !!m && !!s, `${cards().length} favorito(s); filme: ${$(".card-type", m ?? document)?.textContent ?? "—"}, série: ${$(".card-type", s ?? document)?.textContent ?? "—"}`);
   check("library favorites: type, title, saved mark", $(".card-type", m!)?.textContent === "Filme" && $(".card-type", s!)?.textContent === "Série" && pressed(heartOf(m!)) && !!$(".card-title", m!)?.textContent, "selo Filme/Série, título, ♥");
-  setValue($<HTMLSelectElement>('[data-testid="library-sort"]')!, "titleAsc");
+  setValue($<HTMLElement>('[data-testid="library-sort"]')!, "titleAsc");
   await sleep(300);
   const names = cards().map((c) => c.title);
   const sorted = [...names].sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
@@ -442,7 +448,7 @@ async function favoritesGrid(movie: Opened, series: Opened) {
     check("library favorites: filter Filmes", cards().every((c) => c.dataset.contentType === "movie") && cards().some((c) => c.dataset.id === movie.id), `${cards().length} filme(s)`);
     click($$<HTMLButtonElement>(".library-toolbar .chip").find((b) => b.textContent?.startsWith("Todos"))!);
   }
-  setValue($<HTMLSelectElement>('[data-testid="library-sort"]')!, "addedDesc");
+  setValue($<HTMLElement>('[data-testid="library-sort"]')!, "addedDesc");
   click(m!);
   const opened = await expectDetails("library favorites → details", movie.id, movie.type);
   check("library favorites: opens details", !!opened, opened?.name ?? "");
@@ -519,7 +525,7 @@ async function episodeProgress(): Promise<{ seriesId: string; key: string; posit
     click(card);
     const opened = await expectDetails(`progress series #${i + 1}`, card.dataset.id ?? null, "series");
     if (!opened) continue;
-    const seasons = $$<HTMLButtonElement>(".details .season-tabs .chip").filter((t) => !/Especiais/.test(t.textContent ?? ""));
+    const seasons = $$<HTMLButtonElement>(".details .season-tabs .season-tab").filter((t) => !/Especiais/.test(t.textContent ?? ""));
     if (seasons.length) {
       click(seasons[seasons.length - 1]);
       await sleep(300);
@@ -1175,7 +1181,7 @@ async function readmeShots(): Promise<Record<string, unknown>> {
   style.textContent = `
     .row-header .muted.small, .details-info > .muted.small, .details-info [data-testid="movie-progress"],
     .channel-text .muted, .preview-title .muted, .profile-chip .nav-label { visibility: hidden !important; }
-    [data-testid="home-continue"], .fav-btn.on, .settings-profile, .update-banner { display: none !important; }
+    [data-testid="home-continue"], .fav-btn.on, .settings-profile, .update-banner, .update-modal-backdrop { display: none !important; }
   `;
   document.head.appendChild(style);
   const setItem = Storage.prototype.setItem;
@@ -1191,10 +1197,24 @@ async function readmeShots(): Promise<Record<string, unknown>> {
     check(`readme: ${name}`, !!s, s ? "captured" : "capture failed");
   };
   try {
-    // Home
+    // Home. The featured titles come from a movie catalog (changed in the test data copy only), so the
+    // hero shows a movie instead of a live TV channel.
+    const rows = (await api.homeRows()).rows.filter((r) => r.contentType === "movie" && !r.collection);
+    const movies = rows.find((r) => /alta|popular|trend/i.test(r.title)) ?? rows[0];
+    if (movies) {
+      const current = await api.settingsGet();
+      await api.settingsSet({ ...current.settings, home: { ...current.settings.home, heroEnabled: true, heroCatalogs: [movies.key] } });
+    }
     await goTab("home");
     await waitFor(() => $$(".home .row-section .card[data-id]").length > 8, 40000);
     window.scrollTo(0, 0);
+    // Featured: a movie or series with its logo (not a live TV channel from an addon).
+    await waitFor(() => $$(".home .hero-slide").length > 1, 15000);
+    const slides = $$<HTMLElement>(".home .hero-slide");
+    const pick = slides.findIndex((s) => (s.dataset.type === "movie" || s.dataset.type === "series") && !!s.querySelector(".hero-logo"));
+    const dot = $$<HTMLButtonElement>(".home .hero-dot")[pick];
+    if (dot) click(dot);
+    check("readme: destaque é filme/série", pick >= 0, `slide ${pick} de ${slides.length}: ${slides[pick]?.dataset.type}`);
     await shot("home");
     // Details (no sources opened)
     const cards = await homeCards("movie");
@@ -1210,6 +1230,7 @@ async function readmeShots(): Promise<Record<string, unknown>> {
     if (input) {
       typeInto(input, "batman");
       await waitFor(() => $$(".search .row-section").length >= 2, 40000);
+      await waitFor(() => !$(".search .spinner"), 40000);
       await shot("search");
     }
     // Live TV (list and guide area; nothing tuned)
@@ -1621,7 +1642,7 @@ export async function runUiTest() {
     // 2. Home → series → seasons → episode → sources → play.
     const series = await openFromHome("series", "series (Home)");
     if (series) {
-      const tabs = $$<HTMLButtonElement>(".details .season-tabs .chip");
+      const tabs = $$<HTMLButtonElement>(".details .season-tabs .season-tab");
       const episodes = $$<HTMLButtonElement>(".details .episode");
       check("series (Home): seasons and episodes", tabs.length > 0 && episodes.length > 0, `${tabs.length} temporada(s), ${episodes.length} episódio(s) na temporada inicial`);
       if (tabs.length > 1) {
@@ -1640,7 +1661,7 @@ export async function runUiTest() {
           click(card);
           if (!(await expectDetails(`series #${attempt + 1} (Home)`, card.dataset.id ?? null, "series"))) continue;
         }
-        const seasonTabs = $$<HTMLButtonElement>(".details .season-tabs .chip").filter((t) => !/Especiais/.test(t.textContent ?? ""));
+        const seasonTabs = $$<HTMLButtonElement>(".details .season-tabs .season-tab").filter((t) => !/Especiais/.test(t.textContent ?? ""));
         if (seasonTabs.length) {
           click(seasonTabs[seasonTabs.length - 1]);
           await sleep(300);
