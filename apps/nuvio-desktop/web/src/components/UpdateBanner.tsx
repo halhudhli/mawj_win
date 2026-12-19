@@ -7,6 +7,7 @@ import { useEffect, useRef } from "react";
 import { clearInstallError, dismissUpdate, installUpdate, startAutomaticChecks, useUpdates } from "../updates";
 import { decimal, t } from "../i18n";
 import { ReleaseNotes } from "./ReleaseNotes";
+import { appName } from "../i18n";
 
 export function megabytes(n: number) {
   return `${decimal(n / 1048576)} MB`;
@@ -41,7 +42,7 @@ export function UpdateBanner({ automatic, waiting = false }: { automatic: boolea
       <div className="update-modal" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
         <header className="update-modal-head">
           <span className="update-modal-badge">{t("Nova versão")}</span>
-          <h2 id="update-modal-title">Nuvio Astra {a.version}</h2>
+          <h2 id="update-modal-title">{appName()} {a.version}</h2>
           <span className="muted small">{t("Você usa a {version}", { version: a.currentVersion })}</span>
         </header>
 

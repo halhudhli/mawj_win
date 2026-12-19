@@ -8,7 +8,12 @@ import { PlayerProvider } from "./player/PlayerContext";
 import { SelftestView } from "./player/SelftestView";
 import { runUiTest } from "./uitest/driver";
 import { installDesktopFeel } from "./desktopFeel";
-import { useLang } from "./i18n";
+import { setSessionLang, useLang } from "./i18n";
+// Arabic interface font, bundled with the app (no request to the internet); Latin stays Segoe UI.
+import "@fontsource/ibm-plex-sans-arabic/arabic-400.css";
+import "@fontsource/ibm-plex-sans-arabic/arabic-500.css";
+import "@fontsource/ibm-plex-sans-arabic/arabic-600.css";
+import "@fontsource/ibm-plex-sans-arabic/arabic-700.css";
 import "./styles.css";
 
 // The automated player tests get only the video overlay: no catalogs are loaded, so their
@@ -18,7 +23,10 @@ function Root() {
   const lang = useLang();
   const [mode, setMode] = useState<"app" | "selftest" | "uitest" | null>(null);
   useEffect(() => {
-    api.appMode().then(setMode, () => setMode("app"));
+    api.appMode().then((m) => {
+      if (m === "uitest") setSessionLang("pt");
+      setMode(m);
+    }, () => setMode("app"));
   }, []);
   useEffect(() => {
     if (mode === "uitest") void runUiTest();

@@ -7,6 +7,7 @@ import type { ProfileInfo } from "../types";
 import { Avatar } from "./ProfileMenu";
 import { HomeLine as HomeIcon, LibraryLine as LibraryIcon, SearchLine as SearchIcon, SettingsLine as SettingsIcon, TvLine as TvIcon } from "./SidebarIcons";
 import { t } from "../i18n";
+import { appName } from "../i18n";
 
 export type Tab = "home" | "tv" | "search" | "library" | "settings";
 
@@ -28,9 +29,9 @@ interface Props {
 export function Sidebar({ current, onSelect, profile, onProfile }: Props) {
   return (
     <nav className="sidebar" aria-label={t("Navegação principal")}>
-      <div className="brand" title="Nuvio Astra">
+      <div className="brand" title={appName()}>
         <img className="brand-logo" src="./nuvio-astra-128.png" alt="" draggable={false} />
-        <span className="nav-label">Nuvio Astra</span>
+        <span className="nav-label">{appName()}</span>
       </div>
       <ul>
         {ITEMS.map((item) => (

@@ -39,6 +39,7 @@ import { chooseAppLanguage, chosenLanguage } from "../appLanguage";
 import { message } from "../rustErrors";
 import { SortableRows } from "../components/SortableRows";
 import { Select } from "../components/Select";
+import { appName } from "../i18n";
 
 type Section = "account" | "home" | "plugins" | "tmdb" | "simkl" | "mdblist" | "discord" | "collections" | "details" | "continue" | "posters" | "addons" | "playback" | "watching" | "controls" | "sources" | "p2p" | "torbox" | "downloads" | "audio" | "subtitles" | "data" | "updates";
 
@@ -627,7 +628,7 @@ export function Settings() {
             <div className="about" data-testid="about">
               <img src="./nuvio-astra-128.png" alt="" width={56} height={56} draggable={false} />
               <div>
-                <div className="about-name">Nuvio Astra</div>
+                <div className="about-name">{appName()}</div>
                 <div className="muted small">{t("Versão")} {view.appVersion} · {t("Windows x64 · fork do Nuvio Desktop, compatível com seus addons e dados")}</div>
               </div>
             </div>

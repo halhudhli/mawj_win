@@ -83,7 +83,8 @@ function initialLang(): Lang {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (isLang(saved)) return saved;
   } catch { /* storage may be blocked */ }
-  return systemLang();
+  // Mawj opens in Arabic until another language is chosen.
+  return "ar";
 }
 
 let current: Lang = initialLang();
@@ -116,6 +117,19 @@ export function setLang(lang: Lang, remember = true) {
   current = lang;
   applyDocumentLang();
   listeners.forEach((listener) => listener());
+}
+
+/** This run only, without touching the saved choice (the automated UI test reads Portuguese texts). */
+export function setSessionLang(lang: Lang) {
+  if (lang === current) return;
+  current = lang;
+  applyDocumentLang();
+  listeners.forEach((listener) => listener());
+}
+
+/** The app's name: «موج» in Arabic, Mawj in the other languages. */
+export function appName(): string {
+  return current === "ar" ? "موج" : "Mawj";
 }
 
 /** React hook for the switcher and for re-mounting the tree when the language changes. */

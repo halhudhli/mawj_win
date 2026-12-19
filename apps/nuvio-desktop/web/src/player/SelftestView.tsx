@@ -8,6 +8,7 @@ import { listen } from "../tauri";
 import type { PlayerSnapshot } from "../types";
 import { PlayerControls } from "./PlayerControls";
 import { t } from "../i18n";
+import { appName } from "../i18n";
 
 type Rect = [number, number, number, number] | null;
 
@@ -35,7 +36,7 @@ export function SelftestView() {
     <div className="selftest-page">
       {rect && (
         <aside className="selftest-side">
-          <div className="brand">Nuvio Astra</div>
+          <div className="brand">{appName()}</div>
           <p className="muted">{t("Autoteste do player (libmpv + WebView2)")}</p>
         </aside>
       )}

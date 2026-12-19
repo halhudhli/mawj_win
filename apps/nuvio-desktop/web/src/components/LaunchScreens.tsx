@@ -12,6 +12,7 @@ import { useAvatars } from "../account";
 import { clock, episodeCode } from "../library";
 import { screensNow, useScreens } from "../screens";
 import { t } from "../i18n";
+import { appName } from "../i18n";
 
 const CHOOSER_KEY = "nuvio.profileChooserOnLaunch";
 
@@ -42,7 +43,7 @@ export function WhoIsWatching({ view, onPick, onManage }: { view: ProfilesView; 
   };
   return (
     <div className="who-watching" data-testid="who-watching" style={{ "--who-tint": colorOf(hover) } as CSSProperties}>
-      <img className="who-logo" src="./nuvio-astra-128.png" alt="Nuvio Astra" draggable={false} />
+      <img className="who-logo" src="./nuvio-astra-128.png" alt={appName()} draggable={false} />
       <h1>{t("Quem está assistindo?")}</h1>
       <div className="who-profiles">
         {view.profiles.map((p) => (
