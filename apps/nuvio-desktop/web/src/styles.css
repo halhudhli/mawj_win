@@ -2797,3 +2797,32 @@ html[dir="rtl"] .shell.on-settings {
     linear-gradient(180deg, #10141f 0%, #0e1018 50%, #0f1321 100%);
 }
 .shell.on-home .sidebar:not(:hover) { background: transparent; box-shadow: none; }
+
+/* ---------- Home sections taken from Mawj (mawjHome.tsx): this app's look, Mawj's arrangement ---------- */
+.mawj-mood-head { flex-wrap: wrap; align-items: center; gap: 12px; }
+.mawj-mood-head h2 { margin: 0; }
+.mawj-mood .row-track, .mawj-islands .row-track { margin-top: 12px; }
+.mawj-note { margin: 10px 0 0; }
+.mawj-tonight-wrap { padding-top: 6px; padding-bottom: 6px; }
+.mawj-tonight {
+  display: flex; align-items: center; gap: 14px; width: calc(100% - 32px); padding: 16px 18px; text-align: start; cursor: pointer;
+  border: 1px solid var(--accent); border-radius: 16px; background: linear-gradient(90deg, var(--accent-soft), transparent); color: var(--text);
+  transition: background .15s, border-color .15s;
+}
+.mawj-tonight:hover { background: var(--accent-soft); }
+.mawj-tonight-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; color: var(--accent); background: var(--surface); flex: none; }
+.mawj-tonight-text { display: flex; flex-direction: column; gap: 2px; }
+.mawj-tonight-text b { font-size: 16px; }
+.mawj-tonight-modal .chips { margin-bottom: 4px; }
+.mawj-picks { display: flex; flex-direction: column; gap: 8px; }
+.mawj-pick { display: flex; align-items: center; gap: 12px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); text-align: start; cursor: pointer; }
+.mawj-pick:hover { background: var(--surface-hover); }
+.mawj-pick img, .mawj-pick-art { width: 52px; aspect-ratio: 2 / 3; border-radius: 8px; object-fit: cover; background: var(--panel); flex: none; }
+.mawj-pick-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mawj-next { display: flex; align-items: center; gap: 18px; width: calc(100% - 32px); box-sizing: border-box; padding: 18px 22px; border-radius: 18px; border: 1px solid var(--line); background: var(--panel); }
+.mawj-next-days { display: grid; place-items: center; align-content: center; width: 62px; height: 62px; border-radius: 50%; border: 1.5px solid var(--accent); flex: none; }
+.mawj-next-days b { font-size: 22px; line-height: 1; }
+.mawj-next-days span { font-size: 11px; color: var(--muted); }
+.mawj-next-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.mawj-next-label { font-size: 12px; color: var(--accent); }
+.mawj-next-text b { font-size: 17px; }

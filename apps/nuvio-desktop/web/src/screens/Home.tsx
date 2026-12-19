@@ -15,6 +15,7 @@ import { ContinueWatchingRow } from "../components/ContinueWatching";
 import { HeroCarousel } from "../components/HeroCarousel";
 import type { CollectionView, FolderView, HistoryEntry, HomeRow, HomeView, MetaPreview } from "../types";
 import { addonLabel, localizeCatalogTitle, t } from "../i18n";
+import { Islands, MoodCompass, NextEpisodeCard, TonightCard, useMawjHomeFeatures } from "../mawjHome";
 
 interface Props {
   onOpen(item: MetaPreview): void;
@@ -53,6 +54,7 @@ export function Home({ onOpen, onResume, onOpenEntry, onOpenFolder }: Props) {
   const [hero, setHero] = useState<MetaPreview[] | null>(heroCache);
   const [generation, setGeneration] = useState(0);
   const rows = view?.rows ?? null;
+  const mawj = useMawjHomeFeatures();
 
   // Settings → Início changes (order, visibility, titles, hero) and collections received from the
   // account reload the rows.
@@ -142,13 +144,21 @@ export function Home({ onOpen, onResume, onOpenEntry, onOpenFolder }: Props) {
     <div className="home">
       {view?.heroEnabled && view.heroSources.length > 0 && (hero ? <HeroCarousel items={hero} onOpen={onOpen} /> : <div className="hero hero-placeholder hero-full" aria-hidden />)}
       <ContinueWatchingRow onResume={onResume} onOpenEntry={onOpenEntry} />
-      {rows.map((row) =>
+      {/* Mawj's order (HomeScreen.kt): Continue watching, the mood compass, «ماذا يُشاهَد الليلة؟», the
+          catalog rows, «الجزر» (every collection in one section) and the next episode last. */}
+      {mawj.moodCompass && <MoodCompass rows={rows} onOpen={onOpen} />}
+      {mawj.tonightCard && <TonightCard rows={rows} onOpen={onOpen} />}
+      {rows.filter((row) => !(mawj.islands && row.collection)).map((row) =>
         row.collection ? (
           <CollectionRow key={`${generation}:${row.key}`} title={row.title} collection={row.collection} onOpenFolder={onOpenFolder} />
         ) : (
           <CatalogRow key={`${generation}:${row.key}`} row={row} onOpen={onOpen} limit={ROW_LIMIT} onSeeAll={seeAll} />
         ),
       )}
+      {mawj.islands && (
+        <Islands collections={rows.flatMap((r) => (r.collection ? [r.collection] : []))} onOpenFolder={onOpenFolder} />
+      )}
+      {mawj.nextEpisodeCard && <NextEpisodeCard onOpenEntry={onOpenEntry ?? onResume} />}
     </div>
   );
 }

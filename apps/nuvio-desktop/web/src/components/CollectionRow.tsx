@@ -134,7 +134,8 @@ export function FolderCover({ folder, active }: { folder: FolderView; active: bo
   );
 }
 
-const FolderCard = memo(function FolderCard({ folder, onOpen }: { folder: FolderView; onOpen(folder: FolderView): void }) {
+/** One folder card of a collection (also used by «الجزر» on Home). */
+export const CollectionFolderCard = memo(function FolderCard({ folder, onOpen }: { folder: FolderView; onOpen(folder: FolderView): void }) {
   const [active, setActive] = useState(false);
   const open = () => {
     // Home is hidden under the folder, so the pointer never "leaves" the card.
@@ -189,7 +190,7 @@ export function CollectionRow({ title, collection, onOpenFolder }: Props) {
       </header>
       <div className="row-track" ref={track}>
         {collection.folders.map((folder) => (
-          <FolderCard key={folder.id} folder={folder} onOpen={(f) => onOpenFolder(collection, f)} />
+          <CollectionFolderCard key={folder.id} folder={folder} onOpen={(f) => onOpenFolder(collection, f)} />
         ))}
       </div>
     </section>

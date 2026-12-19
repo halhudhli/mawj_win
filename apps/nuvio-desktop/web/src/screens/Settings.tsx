@@ -40,6 +40,7 @@ import { message } from "../rustErrors";
 import { SortableRows } from "../components/SortableRows";
 import { Select } from "../components/Select";
 import { appName } from "../i18n";
+import { setMawjHomeFeature, useMawjHomeFeatures } from "../mawjHome";
 
 type Section = "account" | "home" | "plugins" | "tmdb" | "simkl" | "mdblist" | "discord" | "collections" | "details" | "continue" | "posters" | "addons" | "playback" | "watching" | "controls" | "sources" | "p2p" | "torbox" | "downloads" | "audio" | "subtitles" | "data" | "updates";
 
@@ -884,6 +885,7 @@ function HomeSection({ settings, catalogs, update }: {
           <Toggle label={t("Ocultar conteúdo ainda não lançado")} checked={home.hideUnreleasedContent} onChange={(v) => update((s) => ({ ...s, home: { ...s.home, hideUnreleasedContent: v } }), note)} />
         </Row>
       </div>
+      <MawjHomeSwitches />
       <h2 className="settings-subtitle">{t("Catálogos ({shown} de {total} visíveis)", { shown: ordered.filter((c) => pref(c)?.enabled ?? c.enabled).length, total: ordered.length })}</h2>
       <p className="muted small">{t("Com uma conta Nuvio, a ordem, os nomes e o que fica visível sincronizam sozinhos com os outros aparelhos.")}</p>
       <h3 className="catalog-list-head">{t("Na tela Início ({n})", { n: active.length })}<span className="muted small">{t("Segure e arraste para mudar a ordem.")}</span></h3>
@@ -906,6 +908,29 @@ function HomeSection({ settings, catalogs, update }: {
             <Toggle label={t("Mostrar {title}", { title: localizeCatalogTitle(c.defaultTitle) })} checked={false} onChange={(v) => setOn(c, v)} />
             {titleField(c)}
           </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Settings → Início: the switches of the sections taken from Mawj (kept on this computer). */
+function MawjHomeSwitches() {
+  const f = useMawjHomeFeatures();
+  const rows: [keyof typeof f, string, string][] = [
+    ["moodCompass", t("Bússola do humor"), t("Uma fileira de humores abaixo de Continuar assistindo: escolher um reúne os títulos da tela Início com esses gêneros.")],
+    ["tonightCard", t("O que assistir hoje?"), t("Um cartão que sugere cinco títulos dos catálogos pelo humor e pelo tipo.")],
+    ["islands", t("Juntar as coleções em «As ilhas»"), t("Todas as coleções numa seção com abas, no fim da tela Início. Desligado: cada coleção na sua fileira, como antes.")],
+    ["nextEpisodeCard", t("Cartão do próximo episódio"), t("No fim da tela Início: o próximo episódio a estrear das séries em andamento.")],
+  ];
+  return (
+    <>
+      <h2 className="settings-subtitle">{t("Seções do Mawj")}</h2>
+      <div className="settings-group" data-testid="mawj-home-switches">
+        {rows.map(([key, title, description]) => (
+          <Row key={key} title={title} description={description}>
+            <Toggle label={title} checked={f[key]} onChange={(v) => setMawjHomeFeature(key, v)} />
+          </Row>
         ))}
       </div>
     </>
